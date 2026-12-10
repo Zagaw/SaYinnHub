@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.vercel/
+data/
+.env
+.env.*
+!.env.example
+backups/
+certs/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+/*.png
+/*.zip
+*.log
+/SaYinn-Hub-v2.zip

@@ -1,0 +1,14 @@
+.git/
+.vercel/
+node_modules/
+dist/
+data/
+backups/
+certs/
+.env
+.env.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.log

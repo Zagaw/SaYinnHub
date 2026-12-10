@@ -1,0 +1,322 @@
+// Explicit opt-in: npm run test:postgres. Only generated disposable schemas
+// are used; the public schema and migrated shop schemas are never test targets.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import request from "supertest";
+import { database } from "../server/database.js";
+import { createApp } from "../server/app.js";
+import { createHub } from "../server/hub.js";
+import { acquirePostgres, validateSchema } from "../server/postgres.js";
+import { readWorkspace, migrateWorkspace } from "../scripts/migrate-sqlite.js";
+
+const url = process.env.DATABASE_URL;
+if (!url)
+  throw new Error("DATABASE_URL is required for PostgreSQL integration tests.");
+process.env.NODE_ENV = "test";
+process.env.TRUST_PROXY = "none";
+const schema = () => "sayinn_" + randomUUID().replaceAll("-", "");
+async function cleanup(pool, names) {
+  for (const name of names) {
+    validateSchema(name);
+    await pool.query(`DROP SCHEMA "${name}" CASCADE`);
+  }
+}
+
+test(
+  "one reused PostgreSQL connection isolates concurrent tenants and rollback context",
+  { timeout: 120000 },
+  async () => {
+    const parsed = new URL(url);
+    parsed.searchParams.set("application_name", "sayinn-isolation-check");
+    const connection = parsed.toString(),
+      a = schema(),
+      b = schema();
+    const savedMax = process.env.PG_POOL_MAX;
+    process.env.PG_POOL_MAX = "1";
+    const lease = acquirePostgres(connection);
+    if (savedMax === undefined) delete process.env.PG_POOL_MAX;
+    else process.env.PG_POOL_MAX = savedMax;
+    let first, second;
+    try {
+      assert.equal(lease.pool.options.max, 1);
+      first = await database(connection, ":memory:", a);
+      second = await database(connection, ":memory:", b);
+      await first.query("INSERT INTO settings VALUES (1,?)", ["tenant A"]);
+      await second.query("INSERT INTO settings VALUES (1,?)", ["tenant B"]);
+      await Promise.all(
+        Array.from({ length: 12 }, async (_, i) => {
+          const row = (
+            await (i % 2 ? second : first).query(
+              "SELECT value FROM settings WHERE id=1",
+            )
+          )[0];
+          assert.equal(row.value, i % 2 ? "tenant B" : "tenant A");
+        }),
+      );
+      await assert.rejects(
+        first.transaction(async (tx) => {
+          await tx.query("UPDATE settings SET value=? WHERE id=1", ["wrong"]);
+          throw new Error("rollback tenant A");
+        }),
+        /rollback tenant A/,
+      );
+      assert.equal(
+        (await second.query("SELECT value FROM settings WHERE id=1"))[0].value,
+        "tenant B",
+      );
+      assert.equal(
+        (await first.query("SELECT value FROM settings WHERE id=1"))[0].value,
+        "tenant A",
+      );
+      await first.query("DROP TABLE profiles");
+      await assert.rejects(
+        first.query("SELECT * FROM profiles"),
+        (error) => error.code === "42P01",
+      );
+    } finally {
+      if (first) await first.close();
+      if (second) await second.close();
+      await cleanup(lease.pool, [a, b]);
+      await lease.close();
+    }
+  },
+);
+
+test(
+  "PostgreSQL checkout, rollback, concurrent stock, idempotency, refunds and tenant isolation",
+  { timeout: 180000 },
+  async () => {
+    const first = schema(),
+      second = schema();
+    const db = await database(url, ":memory:", first);
+    let other;
+    const lease = acquirePostgres(url);
+    try {
+      const app = await createApp(db, { demo: true });
+      const owner = request.agent(app),
+        cashier = request.agent(app);
+      await owner
+        .post("/api/v1/auth/login")
+        .send({ username: "owner", password: "Owner123!" })
+        .expect(200);
+      await cashier
+        .post("/api/v1/auth/login")
+        .send({ username: "cashier", password: "Cashier123!" })
+        .expect(200);
+      await owner.post("/api/v1/shifts/open").send({ opening: 0 }).expect(200);
+      await cashier
+        .post("/api/v1/shifts/open")
+        .send({ opening: 0 })
+        .expect(200);
+      const product = (
+        await db.query("SELECT * FROM products ORDER BY sku")
+      )[0];
+      await db.query("UPDATE products SET stock=1 WHERE id=?", [product.id]);
+      const payload = (key = randomUUID(), amount = product.price) => ({
+        lines: [{ id: product.id, qty: 1 }],
+        payments: [{ method: "Cash", amount }],
+        idempotency: key,
+      });
+      await owner
+        .post("/api/v1/sales")
+        .send(payload(randomUUID(), 0))
+        .expect(400);
+      assert.equal(
+        (
+          await db.query("SELECT stock FROM products WHERE id=?", [product.id])
+        )[0].stock,
+        1,
+      );
+      const outcomes = await Promise.all([
+        owner.post("/api/v1/sales").send(payload()),
+        cashier.post("/api/v1/sales").send(payload()),
+      ]);
+      assert.deepEqual(outcomes.map((r) => r.status).sort(), [201, 409]);
+      const winner = outcomes.find((r) => r.status === 201).body;
+      assert.equal(
+        (
+          await db.query("SELECT stock FROM products WHERE id=?", [product.id])
+        )[0].stock,
+        0,
+      );
+      await owner
+        .post(`/api/v1/sales/${winner.id}/refund`)
+        .send({
+          productId: product.id,
+          qty: 1,
+          restock: true,
+          reason: "Integration test return",
+        })
+        .expect(200);
+      assert.equal(
+        (
+          await db.query("SELECT stock FROM products WHERE id=?", [product.id])
+        )[0].stock,
+        1,
+      );
+      const repeated = payload();
+      const sold = await owner.post("/api/v1/sales").send(repeated).expect(201);
+      const replay = await owner
+        .post("/api/v1/sales")
+        .send(repeated)
+        .expect(201);
+      assert.equal(replay.body.id, sold.body.id);
+      other = await database(url, ":memory:", second);
+      assert.equal((await other.query("SELECT * FROM users")).length, 0);
+      await assert.rejects(
+        other.transaction(async (tx) => {
+          await tx.query("INSERT INTO settings VALUES (1,?)", ["rollback"]);
+          throw new Error("rollback");
+        }),
+        /rollback/,
+      );
+      assert.equal((await other.query("SELECT * FROM settings")).length, 0);
+      assert.equal((await db.query("SELECT * FROM users")).length, 2);
+      await assert.rejects(db.query("DELETE FROM audit"));
+    } finally {
+      if (other) await other.close();
+      await db.close();
+      await cleanup(lease.pool, [first, ...(other ? [second] : [])]);
+      await lease.close();
+    }
+  },
+);
+
+test(
+  "SQLite root and shop migration preserves content and rejects overwrite atomically",
+  { timeout: 180000 },
+  async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), "sayinn-migration-"));
+    const file = path.join(folder, "sayinn.sqlite");
+    await mkdir(path.join(folder, "shops"));
+    const sqlite = await database("", file);
+    let hub;
+    const lease = acquirePostgres(url);
+    const rootSchema = schema(),
+      shopSchemas = new Map();
+    let client;
+    const tenantSchema = (code) => {
+      if (!shopSchemas.has(code)) shopSchemas.set(code, schema());
+      return shopSchemas.get(code);
+    };
+    try {
+      const local = await createApp(sqlite, { demo: true });
+      const owner = request.agent(local);
+      await owner
+        .post("/api/v1/auth/login")
+        .send({ username: "owner", password: "Owner123!" })
+        .expect(200);
+      await owner.post("/api/v1/shifts/open").send({ opening: 0 }).expect(200);
+      const product = (
+        await sqlite.query("SELECT * FROM products ORDER BY sku")
+      )[0];
+      await owner
+        .post("/api/v1/sales")
+        .send({
+          lines: [{ id: product.id, qty: 1 }],
+          payments: [{ method: "Cash", amount: product.price }],
+          idempotency: randomUUID(),
+        })
+        .expect(201);
+      hub = await createHub(sqlite, {
+        openShop: (code) =>
+          database("", path.join(folder, "shops", code + ".sqlite")),
+      });
+      await request(hub)
+        .post("/api/v1/auth/register")
+        .send({
+          role: "OWNER",
+          name: "Migration Test",
+          username: "migrator",
+          email: "migration@example.com",
+          phone: "09123456789",
+          password: "Migration123!",
+          storeName: "Migration Test Shop",
+        })
+        .expect(201);
+      const workspace = readWorkspace(file);
+      const expectedSales = workspace.sources[0].tables.find(
+        (t) => t.name === "sales",
+      ).rows.length;
+      assert.equal(workspace.sources.length, 2);
+      client = await lease.pool.connect();
+      const report = await migrateWorkspace(client, workspace, {
+        rootSchema,
+        tenantSchema,
+      });
+      assert.equal(report.schemas.length, 2);
+      assert.equal(
+        report.schemas[0].tables.find((t) => t.name === "sales").rows,
+        expectedSales,
+      );
+      assert.equal(
+        report.schemas[0].tables.find((t) => t.name === "accounts").rows,
+        1,
+      );
+      await assert.rejects(
+        migrateWorkspace(client, workspace, { rootSchema, tenantSchema }),
+        /refuses to overwrite/,
+      );
+      assert.equal(
+        (
+          await client.query(
+            `SELECT count(*)::int AS n FROM "${rootSchema}".sales`,
+          )
+        ).rows[0].n,
+        expectedSales,
+      );
+      const abortedRoot = schema(),
+        abortedShop = schema();
+      await assert.rejects(
+        migrateWorkspace(client, workspace, {
+          rootSchema: abortedRoot,
+          tenantSchema: () => abortedShop,
+          verifySource: () => {
+            throw new Error("Source changed");
+          },
+        }),
+        /Source changed/,
+      );
+      const absent = await client.query(
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name=ANY($1)",
+        [[abortedRoot, abortedShop]],
+      );
+      assert.equal(absent.rows.length, 0);
+      const migrated = await database(url, ":memory:", rootSchema);
+      try {
+        const app = await createApp(migrated);
+        await request(app)
+          .post("/api/v1/auth/login")
+          .send({ username: "owner", password: "Owner123!" })
+          .expect(200);
+      } finally {
+        await migrated.close();
+      }
+    } finally {
+      if (client) client.release();
+      if (hub) await hub.closeShops();
+      await sqlite.close();
+      const existing = await lease.pool.query(
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name=ANY($1)",
+        [[rootSchema, ...shopSchemas.values()]],
+      );
+      await cleanup(
+        lease.pool,
+        existing.rows.map((r) => r.schema_name),
+      );
+      await lease.close();
+      const relative = path.relative(
+        path.resolve(tmpdir()),
+        path.resolve(folder),
+      );
+      assert.ok(
+        relative && !relative.startsWith("..") && !path.isAbsolute(relative),
+      );
+      await rm(folder, { recursive: true, force: true });
+    }
+  },
+);

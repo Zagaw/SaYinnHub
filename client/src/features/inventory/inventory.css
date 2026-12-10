@@ -1,0 +1,225 @@
+.inventory-table .stock-last-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--cream);
+  color: var(--ink);
+  text-align: left;
+  box-shadow: 0 3px 0 #fdba7424;
+  cursor: pointer;
+  transition:
+    transform 160ms,
+    box-shadow 160ms;
+}
+.stock-last-update svg {
+  flex: 0 0 auto;
+  color: var(--coral);
+}
+.stock-last-update span {
+  display: grid;
+  gap: 4px;
+}
+.stock-last-update time {
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.stock-last-update small {
+  color: var(--muted);
+}
+.stock-last-update:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 5px 0 #fdba7430;
+}
+.stock-last-update:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 3px;
+}
+.stock-history-summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: linear-gradient(125deg, var(--cream), #fdba742b);
+}
+.stock-history-summary > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stock-history-summary span,
+.stock-history-intro {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.stock-history-summary .product-image {
+  width: 52px;
+  height: 56px;
+  flex-shrink: 0;
+}
+.stock-history-balance {
+  margin-left: auto;
+  text-align: right;
+  flex-shrink: 0;
+}
+.stock-history-balance strong {
+  font-size: 1.5rem;
+}
+.stock-history-intro {
+  margin: 20px 0 8px;
+}
+.stock-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.stock-history-list li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--border);
+}
+.stock-history-marker {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 12px;
+  background: #fdba7438;
+}
+.stock-history-marker.outgoing {
+  background: #f9736022;
+}
+.stock-history-detail {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.stock-history-detail strong {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.stock-history-detail time {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.stock-history-change {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  background: #fdba742b;
+  padding: 7px 10px;
+  border-radius: 10px;
+}
+.stock-history-change.outgoing {
+  background: #f973601a;
+}
+.stock-history-feedback {
+  text-align: center;
+  color: var(--muted);
+  padding: 16px 0;
+  font-size: 0.9rem;
+}
+@media (max-width: 900px) {
+  .inventory-table .table-scroll {
+    overflow: visible;
+  }
+  .inventory-table table,
+  .inventory-table tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+  .inventory-table thead {
+    display: none;
+  }
+  .inventory-table tbody {
+    padding: 12px;
+  }
+  .inventory-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    padding: 18px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: var(--cream);
+  }
+  .inventory-table td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    white-space: normal;
+  }
+  .inventory-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 0.8rem;
+    margin-bottom: 6px;
+  }
+  .inventory-table td:first-child,
+  .inventory-table td:last-child,
+  .inventory-table .stock-updated-cell {
+    grid-column: 1 / -1;
+  }
+  .inventory-table td:first-child::before,
+  .inventory-table td:last-child::before {
+    display: none;
+  }
+  .inventory-table .stock-last-update {
+    width: 100%;
+  }
+  .inventory-table .stock-actions .btn {
+    width: 100%;
+  }
+  .inventory-table .stock-actions {
+    display: block;
+  }
+  .inventory-table .product-cell strong,
+  .inventory-table .product-cell small {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .inventory-table .table-toolbar {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .inventory-table .table-toolbar .search-box {
+    width: 100%;
+    min-width: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stock-last-update {
+    transition: none;
+  }
+  .stock-last-update:hover {
+    transform: none;
+  }
+}
+
+.product-stock-summary {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0;
+}
+.product-stock-summary .badge {
+  justify-self: start;
+}
+.product-stock-summary > small {
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.product-stock-summary .btn {
+  width: 100%;
+}

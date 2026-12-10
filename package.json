@@ -1,0 +1,45 @@
+{
+  "name": "sayinn-hub",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "node --env-file=.env scripts/dev-postgres.js",
+    "dev:sqlite": "node scripts/dev-sqlite.js",
+    "backup:sqlite": "node scripts/backup-sqlite.js",
+    "db:check": "node --env-file=.env scripts/check-database.js",
+    "db:migrate": "node --env-file=.env scripts/migrate-sqlite.js",
+    "test:postgres": "node --env-file=.env --test tests/postgres.integration.js",
+    "build": "vite build",
+    "deploy:vercel-config": "node scripts/configure-vercel.js",
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "test": "node --test tests/*.test.js",
+    "demo": "node scripts/demo.js"
+  },
+  "dependencies": {
+    "@fontsource/dm-sans": "5.3.0",
+    "@fontsource/manrope": "5.3.0",
+    "@fontsource/noto-sans-myanmar": "^5.3.0",
+    "@vitejs/plugin-react": "6.2.1",
+    "concurrently": "10.0.6",
+    "cookie-parser": "1.4.7",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.3",
+    "helmet": "8.3.0",
+    "lucide-react": "1.69.0",
+    "nodemailer": "10.6.0",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sharp": "0.35.5",
+    "vite": "8.3.6",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "prettier": "3.9.10",
+    "supertest": "7.3.1"
+  }
+}
