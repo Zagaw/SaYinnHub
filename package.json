@@ -11,6 +11,7 @@
     "dev:sqlite": "node scripts/dev-sqlite.js",
     "backup:sqlite": "node scripts/backup-sqlite.js",
     "db:check": "node --env-file=.env scripts/check-database.js",
+    "ai:check": "node --env-file=.env scripts/check-ai.js",
     "db:migrate": "node --env-file=.env scripts/migrate-sqlite.js",
     "test:postgres": "node --env-file=.env --test tests/postgres.integration.js",
     "build": "vite build",

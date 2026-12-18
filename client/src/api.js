@@ -8,10 +8,16 @@ export function imageUrl(value, shop = activeShop) {
     return value.split("?")[0] + "?shop=" + encodeURIComponent(shop || "main");
   return value;
 }
-export async function api(path, body, method = body ? "POST" : "GET") {
+export async function api(
+  path,
+  body,
+  method = body ? "POST" : "GET",
+  { signal } = {},
+) {
   const response = await fetch("/api/v1" + path, {
     method,
     credentials: "same-origin",
+    signal,
     headers: {
       ...(body ? { "Content-Type": "application/json" } : {}),
       ...(activeShop &&

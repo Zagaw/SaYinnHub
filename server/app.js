@@ -6,6 +6,7 @@ import {
 } from "./features/payments.js";
 import { generatedSku } from "./features/products.js";
 import { inventoryUser, requireInventory } from "./permissions.js";
+import { registerAssistant } from "./ai/assistant.js";
 import {
   readNotifications,
   registerNotifications,
@@ -94,7 +95,7 @@ const day = () =>
     .replaceAll("-", "");
 export async function createApp(
   db,
-  { demo = false, bootstrap, shopCode = "main" } = {},
+  { demo = false, bootstrap, shopCode = "main", aiClient } = {},
 ) {
   const app = express();
   configureHttp(app);
@@ -432,6 +433,7 @@ export async function createApp(
       : res.status(403).json({ error: { message: "Owner access required." } });
   registerProducts(app, db, { owner, audit, requireInventory });
   registerNotifications(app, db);
+  await registerAssistant(app, db, { shopCode, client: aiClient });
   registerPayments(app, db, { owner, audit });
   registerWorkspaceFeatures(app, db, {
     owner,

@@ -1,4 +1,5 @@
 import { ProviderDashboard } from "./features/provider/ProviderDashboard";
+import { AIAssistant } from "./features/assistant/AIAssistant";
 import { FirstPasswordChange } from "./features/account/FirstPasswordChange";
 import { canAccessPage, workspacePage } from "./permissions";
 import { Team } from "./features/Team";
@@ -7,7 +8,7 @@ import { Notifications } from "./features/Notifications";
 import { usePreference } from "./components/DisplayControls";
 import { CategoryFields } from "./features/products/CategoryFields";
 import { UserGuide } from "./features/UserGuide";
-import { Tags, BookOpen, PanelLeftOpen } from "lucide-react";
+import { Tags, BookOpen, PanelLeftOpen, Sparkles } from "lucide-react";
 import { t as tr, useLanguage, LanguageSwitcher } from "./i18n";
 import { imageUrl, printReceipt } from "./api";
 import { MotionToggle, useSpatialMotion } from "./components/spatial";
@@ -77,6 +78,7 @@ const navigation = [
   ["Categories", Tags],
 
   ["Reports", ChartNoAxesCombined],
+  ["AI Assistant", Sparkles],
   ["Team", Users],
   ["Activity", History],
   ["Settings", Settings],
@@ -766,6 +768,8 @@ export default function App() {
                       "Keep your shelves happy and your stock in check.",
                     Customers: "The people who make your shop, your shop.",
                     Reports: "A clearer picture of how your business is doing.",
+                    "AI Assistant":
+                      "Ask a question. Find clarity in your shop's data.",
                     Team: "Good people make a great shop.",
                     Activity: "A little clarity on everything that happens.",
                     Categories: "Organize your products by category.",
@@ -866,6 +870,17 @@ export default function App() {
 
           {active === "Customers" && <Customers {...props} />}
           {active === "Reports" && <Reports {...props} />}
+          {active === "AI Assistant" && (
+            <AIAssistant
+              key={
+                data.shopCode +
+                data.user.id +
+                data.user.role +
+                canManageInventory
+              }
+              {...props}
+            />
+          )}
           {active === "Team" && <Team {...props} />}
           {active === "Activity" && (
             <section className="panel">

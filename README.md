@@ -35,6 +35,7 @@ The service provider creates customer Owner accounts and shops from a private da
 ## What works
 
 - Owner dashboard with period filters, daily revenue, recent receipts, best sellers, and low-stock alerts.
+- Read-only AI assistant for owners and restricted cashiers, with live data tools, source cards and reviewed OpenRouter free-model fallbacks. See [AI setup and deployment](docs/ai-assistant.md).
 - Search products by name, variant, or SKU. Press Enter on an exact SKU to add it at the counter.
 - Cart quantities, optional customer, owner custom discount, store-level exclusive tax, and live totals.
 - Open/close cash shifts; prevent checkout without an open shift; record expected cash, counted cash, and variance.
@@ -131,6 +132,7 @@ Uploads accept PNG/JPEG/WebP up to 2MB, decode and validate up to 16 megapixels,
 ### Organization and database changes
 
 The reference video could not be retrieved, so a modest feature-based organization was used without replacing the existing architecture:
+
 - client/src/features/account/: Landing, Auth and Profile.
 - client/src/features/products/: shared ProductForm and CategoryFields.
 - client/src/features/settings/: ShopSettings.

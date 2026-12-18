@@ -10,6 +10,7 @@ export function canAccessPage(page, user) {
       "Inventory",
       "Categories",
       "Reports",
+      "AI Assistant",
       "Team",
       "Activity",
       "Settings",
@@ -25,6 +26,7 @@ export function canAccessPage(page, user) {
     "Profile",
     "Customers",
     "User Guide",
+    "AI Assistant",
   ].includes(page);
 }
 

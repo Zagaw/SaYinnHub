@@ -16,6 +16,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { createApp, passwordHash } from "./app.js";
+import { createOpenRouter } from "./ai/openrouter.js";
 import { database } from "./database.js";
 import { configureHttp } from "./http.js";
 import { configureHealth } from "./health.js";
@@ -58,7 +59,10 @@ export async function initializeHubTables(db) {
   await initializeProviderTables(db);
 }
 
-export async function createHub(db, { demo = false, openShop } = {}) {
+export async function createHub(
+  db,
+  { demo = false, openShop, aiClient = createOpenRouter() } = {},
+) {
   await initializeHubTables(db);
   const folder = path.join(
     path.dirname(process.env.DB_FILE || "data/sayinn.sqlite"),
@@ -82,7 +86,7 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     "main",
     Promise.resolve({
       db,
-      app: await createApp(db, { demo, shopCode: "main" }),
+      app: await createApp(db, { demo, shopCode: "main", aiClient }),
     }),
   );
   async function resolve(code) {
@@ -99,7 +103,10 @@ export async function createHub(db, { demo = false, openShop } = {}) {
       const pending = (async () => {
         const tenant = await open(code);
         connections.add(tenant);
-        return { db: tenant, app: await createApp(tenant, { shopCode: code }) };
+        return {
+          db: tenant,
+          app: await createApp(tenant, { shopCode: code, aiClient }),
+        };
       })();
       cache.set(code, pending);
       pending.catch(() => cache.delete(code));
@@ -214,7 +221,11 @@ export async function createHub(db, { demo = false, openShop } = {}) {
           password: randomBytes(32).toString("hex"),
         }
       : d;
-    const app = await createApp(tenant, { bootstrap, shopCode: d.shopCode });
+    const app = await createApp(tenant, {
+      bootstrap,
+      shopCode: d.shopCode,
+      aiClient,
+    });
     const user = (
       await tenant.query("SELECT * FROM users WHERE role='OWNER'")
     )[0];
@@ -818,6 +829,22 @@ export async function createHub(db, { demo = false, openShop } = {}) {
           ...link.user,
           name: req.account.name,
           username: req.account.username,
+        };
+        // Long AI requests must also stop after logout, a shop switch, or a
+        // forced password reset; tenant membership is rechecked by the AI route.
+        req.checkAiAccess = async () => {
+          const current = (
+            await db.query(
+              "SELECT s.shop_code,COALESCE(sec.must_change_password,0) AS must_change_password FROM account_sessions s JOIN memberships m ON m.account_id=s.account_id AND m.shop_code=s.shop_code LEFT JOIN account_security sec ON sec.account_id=s.account_id WHERE s.id=? AND s.account_id=? AND m.user_id=? AND s.expires>?",
+              [req.accountSession.id, req.account.id, link.user.id, now()],
+            )
+          )[0];
+          if (
+            !current ||
+            current.shop_code !== code ||
+            Number(current.must_change_password)
+          )
+            fail("Your shop session changed. Reload before continuing.", 409);
         };
         // Shop-local auth endpoints cannot bypass the account/session boundary.
         if (

@@ -13,6 +13,7 @@ import { createApp } from "../server/app.js";
 import { createHub } from "../server/hub.js";
 import { acquirePostgres, validateSchema } from "../server/postgres.js";
 import { readWorkspace, migrateWorkspace } from "../scripts/migrate-sqlite.js";
+import { createDataTools } from "../server/ai/tools.js";
 
 const url = process.env.DATABASE_URL;
 if (!url)
@@ -20,6 +21,106 @@ if (!url)
 process.env.NODE_ENV = "test";
 process.env.TRUST_PROXY = "none";
 const schema = () => "sayinn_" + randomUUID().replaceAll("-", "");
+
+test(
+  "AI assistant uses PostgreSQL totals, scoped chats and atomic revisions in a disposable schema",
+  { timeout: 120000 },
+  async () => {
+    const name = schema(),
+      lease = acquirePostgres(url);
+    let db;
+    try {
+      db = await database(url, ":memory:", name);
+      const aiClient = {
+        config: { enabled: true, models: ["synthetic-test-model"] },
+        async complete({ messages, reserve, validate }) {
+          await reserve();
+          const call =
+            messages.at(-1).role === "tool"
+              ? {
+                  name: "respond",
+                  arguments: JSON.stringify({
+                    text: "Inventory checked. [S1]",
+                  }),
+                }
+              : { name: "inventory_summary", arguments: "{}" };
+          const message = {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              { id: randomUUID(), type: "function", function: call },
+            ],
+          };
+          return {
+            model: "synthetic-test-model",
+            message,
+            result: validate(message),
+          };
+        },
+      };
+      const app = await createApp(db, { demo: true, aiClient });
+      const owner = request.agent(app),
+        cashier = request.agent(app);
+      await owner
+        .post("/api/v1/auth/login")
+        .send({ username: "owner", password: "Owner123!" })
+        .expect(200);
+      await cashier
+        .post("/api/v1/auth/login")
+        .send({ username: "cashier", password: "Cashier123!" })
+        .expect(200);
+      const answer = await owner
+        .post("/api/v1/ai/chat")
+        .send({ message: "Inventory", revision: 0 })
+        .expect(200);
+      const inventory = answer.body.answer.sources[0].data;
+      assert.equal(typeof inventory.activeVariants, "number");
+      assert.equal(typeof inventory.stockCostValue, "number");
+      assert.equal(inventory.activeVariants, 8);
+      assert.equal(
+        (await owner.get("/api/v1/ai/chat")).body.messages.length,
+        2,
+      );
+      assert.equal(
+        (await cashier.get("/api/v1/ai/chat")).body.messages.length,
+        0,
+      );
+      await owner
+        .post("/api/v1/ai/chat")
+        .send({ message: "Stale", revision: 0 })
+        .expect(409);
+      const reset = await owner.delete("/api/v1/ai/chat").expect(200);
+      assert.equal(reset.body.revision, 2);
+      const user = (
+        await db.query("SELECT id,role FROM users WHERE role='CASHIER'")
+      )[0];
+      const today = new Date(Date.now() + 23400000).toISOString().slice(0, 10);
+      const summary = await createDataTools(db, user)("sales_summary", {
+        start: today,
+        end: today,
+      });
+      assert.equal(typeof summary.data.netReceipts, "number");
+      assert.equal("estimatedGrossProfit" in summary.data, false);
+      const search = await createDataTools(db, user)("search_products", {
+        query: "%_!",
+      });
+      assert.equal(search.data.matched, 0);
+      await db.query("INSERT INTO ai_daily_usage VALUES (?,?,30)", [
+        user.id,
+        today,
+      ]);
+      const limited = await cashier
+        .post("/api/v1/ai/chat")
+        .send({ message: "Help", revision: 0 })
+        .expect(429);
+      assert.equal(limited.body.error.code, "AI_USER_LIMIT");
+    } finally {
+      if (db) await db.close();
+      await cleanup(lease.pool, [name]);
+      await lease.close();
+    }
+  },
+);
 async function cleanup(pool, names) {
   for (const name of names) {
     validateSchema(name);
