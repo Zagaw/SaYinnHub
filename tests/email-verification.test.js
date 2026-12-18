@@ -1,3 +1,4 @@
+import { providerAgent, provisionCustomer } from "./helpers/provider.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
@@ -62,26 +63,28 @@ test("registration needs no email code and the retired endpoint cannot send mail
     openShop: () => database("", ":memory:"),
   });
   try {
-    const created = await request(app)
-      .post("/api/v1/auth/register")
-      .send({
+    const provider = await providerAgent(db, app);
+    const created = (
+      await provisionCustomer(provider, app, {
         name: "Test Owner",
         username: "owner",
         email: "test@example.com",
         phone: "09912345678",
-        password: "StrongPassword123!",
-        role: "OWNER",
         storeName: "Test",
       })
-      .expect(201);
+    ).response;
     await request(app)
-      .post("/api/v1/auth/login")
+      .post("/api/v1/auth/register")
       .send({
-        shopCode: created.body.shopCode,
-        username: "owner",
+        name: "Member",
+        username: "member",
+        email: "member@example.com",
+        phone: "09912345678",
         password: "StrongPassword123!",
+        role: "MEMBER",
+        shopCode: created.body.shopCode,
       })
-      .expect(200);
+      .expect(201);
     await request(app)
       .post("/api/v1/auth/email-code")
       .send({ email: "test@example.com" })

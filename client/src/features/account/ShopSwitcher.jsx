@@ -47,15 +47,8 @@ export function ShopSwitcher({ current, onSwitch, hasCart = false }) {
     T("");
     try {
       const d = Object.fromEntries(new FormData(e.currentTarget));
-      await api(
-        mode === "create" ? "/account/shops" : "/account/shops/join",
-        d,
-      );
-      T(
-        mode === "create"
-          ? "Your new shop is ready. Select it below to start."
-          : "Request sent. The shop owner can approve you in Team.",
-      );
+      await api("/account/shops/join", d);
+      T("Request sent. The shop owner can approve you in Team.");
       M("list");
       await refresh();
     } catch (e) {
@@ -76,14 +69,6 @@ export function ShopSwitcher({ current, onSwitch, hasCart = false }) {
       </div>
       <div className="shop-hub-actions">
         <Button
-          kind={mode === "create" ? "primary" : ""}
-          onClick={() => M(mode === "create" ? "list" : "create")}
-          disabled={busy}
-        >
-          <Plus size={16} />
-          {tr(" Create a shop")}
-        </Button>
-        <Button
           kind={mode === "join" ? "primary" : ""}
           onClick={() => M(mode === "join" ? "list" : "join")}
           disabled={busy}
@@ -92,21 +77,12 @@ export function ShopSwitcher({ current, onSwitch, hasCart = false }) {
           <ArrowRight size={16} />
         </Button>
       </div>
+      <p className="muted">
+        {tr("Contact your service provider to add another shop.")}
+      </p>
       {mode !== "list" && (
         <form className="shop-hub-form" onSubmit={submit}>
-          <h3>
-            {mode === "create"
-              ? tr("Make room for your next shop")
-              : tr("Work with another shop")}
-          </h3>
-          {mode === "create" && (
-            <Field
-              label={tr("New shop name")}
-              name="storeName"
-              maxLength={150}
-              required
-            />
-          )}
+          <h3>{tr("Work with another shop")}</h3>
           {mode === "join" && (
             <Field
               label={tr("Shop code to join")}
@@ -118,20 +94,12 @@ export function ShopSwitcher({ current, onSwitch, hasCart = false }) {
             />
           )}
           <p>
-            {mode === "create"
-              ? tr(
-                  "You’ll be the owner. Products, sales and stock start fresh.",
-                )
-              : tr(
-                  "Joining grants member access only after that shop’s owner approves you.",
-                )}
+            {tr(
+              "Joining grants member access only after that shop's owner approves you.",
+            )}
           </p>
           <Button kind="primary" disabled={busy}>
-            {busy
-              ? tr("Please wait…")
-              : mode === "create"
-                ? tr("Create shop")
-                : tr("Send join request")}
+            {tr(busy ? "Please wait?" : "Send join request")}
           </Button>
         </form>
       )}

@@ -28,3 +28,4 @@ import "./features.css";
 import "./theme.css";
 import "./depth.css";
 import "./corrections.css";
+import "./features/provider/provider.css";

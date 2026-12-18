@@ -4,7 +4,7 @@ A rebuilt retail POS with a responsive React interface and an authenticated Expr
 
 ## Run it
 
-Requires Node.js **22.13 or newer** and npm.
+Requires Node.js **24.x** and npm.
 
 ```sh
 npm ci
@@ -30,7 +30,7 @@ It is a separate historical database once new transactions are recorded in
 Supabase. `npm run backup:sqlite` preserves the local databases, including WAL
 records, in integrity-checked snapshots under `backups/`.
 
-Choose Register → Owner to create a separate shop. Choose Member to request access to an existing shop using its shop code. Normal mode has no default accounts or demo shortcuts. The original workspace remains in `data/sayinn.sqlite` under shop code `main`. Both modes use a real backend; business records are not stored in browser local storage.
+The service provider creates customer Owner accounts and shops from a private dashboard. Public registration creates Member requests for existing shops. See [Provider onboarding](docs/provider-onboarding.md) to create your provider administrator and onboard customers. Normal mode has no default accounts or demo shortcuts. The original workspace remains in `data/sayinn.sqlite` under shop code `main`. Both modes use a real backend; business records are not stored in browser local storage.
 
 ## What works
 
@@ -122,7 +122,7 @@ Products now share a create/edit form with authenticated image upload, preview a
 
 Cashiers start with selling only. Owners can grant Selling + inventory from Team for product and variant management, images, manual stock changes, stock history, and archive/restore. Unit costs remain owner-only: cashier-created products start with zero cost, which an owner can later set. Cashiers with inventory access can open the Categories tab to add, rename, and delete categories and browse their products. Deletion is blocked for categories with active or archived inventory. Form configuration, shop settings, reports, team and audits retain owner restrictions.
 
-Public Landing, Login and Register views are separate from the authenticated workspace. Registration now supports Owner and Member roles. Each Owner creates a separate shop; Members request access to a shop and wait for its owner to approve them in Team. Owners can also create cashier accounts directly in Team.
+Public Landing, Login and Register views are separate from the authenticated workspace. Public registration supports Members, who request shop access and wait for the owner to approve them in Team. Owner accounts and additional shops are created by provider administrators. Owners can also create cashier accounts directly in Team.
 
 Shop Settings accepts an uploaded shop logo. Receipts place it above the shop name, with SaYinn Hub as a small footer watermark. Without a logo, the shop name is the heading. The print stylesheet supports 80mm receipts. Profile supports name, username, email, phone, photo and password updates. Changing a password requires the current password and revokes other sessions.
 
@@ -146,7 +146,7 @@ Validation: all 27 API integration tests pass and the Vite production build pass
 
 ## Owner and Member registration
 
-Register collects full name, email, phone, username and a confirmed password. Owners also enter a shop name and choose a unique shop code. After registration, the confirmation screen carries the shop code into Login. Usernames are unique within a shop, so different shop owners may use the same username.
+Member registration collects full name, email, phone, username, confirmed password and an existing shop code. The provider dashboard creates Owner accounts and generates shop codes. After registration, the confirmation screen carries the shop code into Login. Usernames are unique within a shop, so different shop owners may use the same username.
 
 Members enter the owner's shop code. Registration saves an inactive CASHIER account and a pending membership request. The owner reviews name, email and phone in Team and selects Approve member; until approved, the account cannot log in. Members never receive owner privileges. Shop codes are visible in Team and Shop Settings. Codes identify shops; they are not credentials. Login requires the shop code plus that shop's username and password. Existing demo credentials use shop code main.
 
@@ -158,7 +158,7 @@ Validation: 32 integration tests cover existing POS behavior plus owner registra
 
 ## One account, multiple shops
 
-The sidebar shop selector now lists all shops belonging to an account. Create a shop adds a new owned workspace without creating another login. Join another shop requests CASHIER membership in a different owner's shop; its owner must approve it in Team. A person can own multiple shops and be a member of others. Owner permissions apply only inside shops they own. Membership disablement takes effect immediately, and the account can still switch to another approved shop.
+The sidebar shop selector now lists all shops belonging to an account. A provider can add another owned workspace to an existing customer without creating another login. Join another shop requests CASHIER membership in a different owner's shop; its owner must approve it in Team. A person can own multiple shops and be a member of others. Owner permissions apply only inside shops they own. Membership disablement takes effect immediately, and the account can still switch to another approved shop.
 
 Accounts keep their original sign-in shop code to disambiguate legacy accounts with identical usernames. Sign in once with that code, username and password, then switch shops without signing in again. Profile information and password now belong to the account and follow it across shops. A password change revokes other account sessions across shops. Existing authenticated shop sessions are upgraded and existing users are enrolled on login without deleting shop records or automatically merging people with matching names/usernames.
 

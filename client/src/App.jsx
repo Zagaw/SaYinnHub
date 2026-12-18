@@ -1,3 +1,5 @@
+import { ProviderDashboard } from "./features/provider/ProviderDashboard";
+import { FirstPasswordChange } from "./features/account/FirstPasswordChange";
 import { canAccessPage, workspacePage } from "./permissions";
 import { Team } from "./features/Team";
 import { ShopAbout } from "./features/ShopAbout";
@@ -117,6 +119,7 @@ export default function App() {
   const [status, S] = useState(null),
     [booting, setBooting] = useState(true),
     [signingOut, setSigningOut] = useState(false),
+    [mustChangePassword, setMustChangePassword] = useState(false),
     [data, D] = useState(null),
     [page, P] = useState(
       decodeURIComponent(location.hash.slice(1)) || "Overview",
@@ -204,11 +207,20 @@ export default function App() {
       const workspace = await api("/workspace");
       setActiveShop(workspace.shopCode);
       D(workspace);
+      setMustChangePassword(false);
       ES(0);
       E("");
+      return workspace;
     } catch (e) {
       ES(e.status || 0);
-      if (e.status === 401) {
+      if (e.code === "PASSWORD_CHANGE_REQUIRED") {
+        D(null);
+        setActiveShop("");
+        setMustChangePassword(true);
+        ES(0);
+        E("");
+      } else if (e.status === 401) {
+        setMustChangePassword(false);
         D(null);
         setActiveShop("");
         E("");
@@ -230,7 +242,20 @@ export default function App() {
     return () => clearTimeout(toastTimer.current);
   }, []);
   useEffect(() => {
-    if (!data || data.user.role === "OWNER") return;
+    const required = () => {
+      setMustChangePassword(true);
+      D(null);
+      M(null);
+      E("");
+      ES(0);
+      setActiveShop("");
+    };
+    window.addEventListener("sayinn:password-change-required", required);
+    return () =>
+      window.removeEventListener("sayinn:password-change-required", required);
+  }, []);
+  useEffect(() => {
+    if (!data || data.providerOnly || data.user.role === "OWNER") return;
     let cancelled = false;
     const refresh = async () => {
       try {
@@ -275,6 +300,7 @@ export default function App() {
     const shortcut = (e) => {
       if (
         !data ||
+        data.providerOnly ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
@@ -347,6 +373,32 @@ export default function App() {
     await load();
     go("Overview");
   }
+  async function signOut() {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await api("/auth/logout", {});
+      D(null);
+      C([]);
+      R(null);
+      M(null);
+      setMustChangePassword(false);
+      setActiveShop("");
+      go("Home");
+    } finally {
+      setSigningOut(false);
+    }
+  }
+  if (mustChangePassword && !booting)
+    return (
+      <FirstPasswordChange
+        done={async () => {
+          const next = await load();
+          go(next?.providerOnly ? "Provider" : "Overview");
+        }}
+        logout={signOut}
+      />
+    );
   if (error && errorStatus === 403)
     return (
       <main className="shop-access-recovery">
@@ -396,17 +448,22 @@ export default function App() {
         }}
         back={() => go("Home")}
         done={async () => {
-          await load();
-          go("Overview");
+          const next = await load();
+          go(next?.providerOnly ? "Provider" : "Overview");
         }}
       />
     ) : (
       <Landing go={go} />
     );
+  if (data.providerOnly)
+    return <ProviderDashboard standalone user={data.user} logout={signOut} />;
   const owner = data.user.role === "OWNER",
     canManageInventory = data.user.canManageInventory === true,
     low = data.products.filter((p) => p.stock <= p.threshold),
-    allowed = navigation.filter(([p]) => canAccessPage(p, data.user));
+    allowed = [
+      ...navigation,
+      ...(data.user.isProviderAdmin ? [["Provider", ShieldCheck]] : []),
+    ].filter(([p]) => canAccessPage(p, data.user));
   const active = workspacePage(page, data.user);
   const props = {
     data,
@@ -488,7 +545,8 @@ export default function App() {
         <nav>
           {allowed
             .filter(
-              ([name]) => !["Team", "Activity", "Settings"].includes(name),
+              ([name]) =>
+                !["Team", "Activity", "Settings", "Provider"].includes(name),
             )
             .map(([name, Icon]) => (
               <button
@@ -511,12 +569,12 @@ export default function App() {
                 )}
               </button>
             ))}
-          {owner && (
+          {(owner || data.user.isProviderAdmin) && (
             <>
               <span className="nav-caption manage-caption">{tr("MANAGE")}</span>
               {allowed
                 .filter(([name]) =>
-                  ["Team", "Activity", "Settings"].includes(name),
+                  ["Team", "Activity", "Settings", "Provider"].includes(name),
                 )
                 .map(([name, Icon]) => (
                   <button
@@ -580,20 +638,10 @@ export default function App() {
               disabled={signingOut}
               aria-busy={signingOut}
               onClick={async () => {
-                if (signingOut) return;
-                setSigningOut(true);
                 try {
-                  await api("/auth/logout", {});
-                  D(null);
-                  C([]);
-                  R(null);
-                  M(null);
-                  setActiveShop("");
-                  go("Home");
+                  await signOut();
                 } catch (e) {
                   notify(e.message);
-                } finally {
-                  setSigningOut(false);
                 }
               }}
             >
@@ -782,6 +830,9 @@ export default function App() {
               )}
             </div>
           </div>
+          {active === "Provider" && (
+            <ProviderDashboard user={data.user} back={() => go("Overview")} />
+          )}
           {active === "Profile" && <Profile {...props} />}
           {active === "Overview" && <Dashboard {...props} />}
           {["Point of sale", "Sales"].includes(active) && (

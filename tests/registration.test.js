@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { database } from "../server/database.js";
 import { createHub } from "../server/hub.js";
+import { providerAgent, provisionCustomer } from "./helpers/provider.js";
 
-let root, hub;
+let root, hub, provider;
 let codes;
 beforeEach(async () => {
   codes = {};
@@ -16,6 +17,7 @@ beforeEach(async () => {
     demo: true,
     openShop: () => database("", ":memory:"),
   });
+  provider = await providerAgent(root, hub);
 });
 afterEach(async () => {
   await hub.closeShops();
@@ -30,21 +32,44 @@ const details = {
 };
 const register = (code, overrides = {}) => ({
   async expect(status) {
-    const res = await request(hub)
-      .post("/api/v1/auth/register")
-      .send({
+    const role = overrides.role || "OWNER";
+    let res;
+    if (role === "OWNER") {
+      const { role: _role, ...d } = {
         ...details,
-        role: "OWNER",
-        shopCode: overrides.role === "MEMBER" ? codes[code] || code : code,
         storeName: code,
         ...overrides,
-      })
-      .expect(status);
-    if (res.status === 201 && !res.body.pending)
-      codes[code] = res.body.shopCode;
+      };
+      if (status === 201)
+        res = (await provisionCustomer(provider, hub, d)).response;
+      else {
+        const { password, ...body } = d;
+        res = await provider
+          .post("/api/v1/provider/customers")
+          .send(body)
+          .expect(status);
+      }
+    } else
+      res = await request(hub)
+        .post("/api/v1/auth/register")
+        .send({
+          ...details,
+          role,
+          shopCode: codes[code] || code,
+          ...overrides,
+        })
+        .expect(status);
+    if (res.status === 201 && role === "OWNER") codes[code] = res.body.shopCode;
     return res;
   },
 });
+const accountId = async (homeCode) =>
+  (
+    await root.query(
+      "SELECT id FROM accounts WHERE home_code=? AND username=?",
+      [codes[homeCode] || homeCode, details.username],
+    )
+  )[0].id;
 const login = async (
   code,
   username = details.username,
@@ -200,10 +225,10 @@ test("member registration requires owner approval and never grants owner access"
 
 test("registration rejects invalid roles, personal details, unsafe codes and duplicates", async () => {
   await register("valid-shop", { role: "ADMIN" }).expect(400);
-  await register("../unsafe").expect(400);
+  await register("../unsafe", { role: "MEMBER" }).expect(400);
   await register("bad-email", { email: "invalid" }).expect(400);
   await register("bad-phone", { phone: "letters" }).expect(400);
-  await register("bad-password", { password: "short" }).expect(400);
+
   await register("no-name", { storeName: "" }).expect(400);
 
   await register("missing-shop", { role: "MEMBER" }).expect(404);
@@ -243,15 +268,13 @@ test("shop registrations survive a server restart with separate SQLite files", a
   };
   try {
     await boot();
-    const created = await request(app)
-      .post("/api/v1/auth/register")
-      .send({
+    const admin = await providerAgent(mainDb, app);
+    const created = (
+      await provisionCustomer(admin, app, {
         ...details,
-        role: "OWNER",
-        shopCode: "persistent",
         storeName: "Persistent Shop",
       })
-      .expect(201);
+    ).response;
     await app.closeShops();
     await mainDb.close();
     app = null;
@@ -283,10 +306,10 @@ test("one account owns multiple shops and can be a member elsewhere without inhe
   await register("other-owner").expect(201);
   const user = await login("home-shop"),
     other = await login("other-owner");
-  await user
-    .post("/api/v1/account/shops")
+  await provider
+    .post("/api/v1/provider/shops")
     .send({
-      shopCode: codes["second-shop"] || "second-shop",
+      ownerAccountId: await accountId("home-shop"),
       storeName: "Second Shop",
     })
     .expect(201)
@@ -334,11 +357,15 @@ test("one account owns multiple shops and can be a member elsewhere without inhe
   assert.equal((await workspace(user)).user.role, "CASHIER");
   await user.put("/api/v1/settings").send({}).expect(403);
   await user.post("/api/v1/team").send({}).expect(403);
-  // An account's right to create its own shop is separate from its current membership.
+  // A provider can link another shop while the customer is a cashier elsewhere.
   await user
     .post("/api/v1/account/shops")
+    .send({ storeName: "Denied" })
+    .expect(403);
+  await provider
+    .post("/api/v1/provider/shops")
     .send({
-      shopCode: codes["third-shop"] || "third-shop",
+      ownerAccountId: await accountId("home-shop"),
       storeName: "Third Shop",
     })
     .expect(201)
@@ -368,10 +395,10 @@ test("global profile and password changes follow the account across shops", asyn
   await register("profile-home").expect(201);
   const user = await login("profile-home"),
     older = await login("profile-home");
-  await user
-    .post("/api/v1/account/shops")
+  await provider
+    .post("/api/v1/provider/shops")
     .send({
-      shopCode: codes["profile-second"] || "profile-second",
+      ownerAccountId: await accountId("profile-home"),
       storeName: "Second",
     })
     .expect(201)
@@ -432,7 +459,11 @@ test("legacy shop sessions upgrade without losing existing data", async () => {
     .set("Cookie", cookie)
     .expect(200);
   assert.equal(migrated.body.products.length, 8);
-  assert.equal((await root.query("SELECT * FROM accounts")).length, 1);
+  assert.equal(
+    (await root.query("SELECT * FROM accounts WHERE home_code<>'provider'"))
+      .length,
+    1,
+  );
   assert.equal((await root.query("SELECT * FROM sessions")).length, 0);
   await request(hub)
     .post("/api/v1/auth/logout")
@@ -453,9 +484,12 @@ test("shop codes are generated without input and cannot be chosen by the client"
   assert.notEqual(second.body.shopCode, "chosen-code");
   assert.notEqual(first.body.shopCode, second.body.shopCode);
   const user = await login(first.body.shopCode);
-  const created = await user
-    .post("/api/v1/account/shops")
-    .send({ storeName: "Another" })
+  const created = await provider
+    .post("/api/v1/provider/shops")
+    .send({
+      ownerAccountId: await accountId(first.body.shopCode),
+      storeName: "Another",
+    })
     .expect(201);
   assert.match(created.body.shopCode, /^sh-[a-f0-9]{16}$/);
   assert.equal((await workspace(user)).shopCode, first.body.shopCode);
@@ -495,9 +529,9 @@ test("logo image URLs are isolated by explicit shop even after switching", async
     })
     .expect(200);
   assert.equal((await workspace(user)).settings.shopLogo, upload.body.url);
-  const other = await user
-    .post("/api/v1/account/shops")
-    .send({ storeName: "Logo B" })
+  const other = await provider
+    .post("/api/v1/provider/shops")
+    .send({ ownerAccountId: await accountId(code), storeName: "Logo B" })
     .expect(201);
   await user
     .post("/api/v1/account/shops/switch")

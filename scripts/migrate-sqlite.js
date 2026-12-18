@@ -98,7 +98,13 @@ export function readSqlite(file) {
       .all();
     if (
       triggers.some(
-        (t) => !["audit_no_update", "audit_no_delete"].includes(t.name),
+        (t) =>
+          ![
+            "audit_no_update",
+            "audit_no_delete",
+            "provider_audit_no_update",
+            "provider_audit_no_delete",
+          ].includes(t.name),
       )
     )
       throw new Error(
@@ -263,6 +269,14 @@ export async function migrateWorkspace(
         );
         await client.query(
           "CREATE TRIGGER audit_immutable BEFORE UPDATE OR DELETE ON audit FOR EACH ROW EXECUTE FUNCTION sayinn_audit_immutable()",
+        );
+      }
+      if (source.tables.some((t) => t.name === "provider_audit")) {
+        await client.query(
+          "CREATE FUNCTION sayinn_provider_audit_immutable() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Provider audit rows are insert-only'; END; $$",
+        );
+        await client.query(
+          "CREATE TRIGGER provider_audit_immutable BEFORE UPDATE OR DELETE ON provider_audit FOR EACH ROW EXECUTE FUNCTION sayinn_provider_audit_immutable()",
         );
       }
       report.schemas.push(summary);

@@ -91,6 +91,7 @@ export async function database(
     };
   }
   db.close = async () => (pool ? lease.close() : sqlite.close());
+  db.dialect = pool ? "postgres" : "sqlite";
   try {
     const statements = [
       "CREATE TABLE IF NOT EXISTS membership_decisions (user_id TEXT PRIMARY KEY, status TEXT NOT NULL, actor TEXT NOT NULL, decided TEXT NOT NULL, requested TEXT NOT NULL)",

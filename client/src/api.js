@@ -30,6 +30,8 @@ export async function api(path, body, method = body ? "POST" : "GET") {
     throw new Error("The server is unavailable. Please try again.");
   }
   if (!response.ok) {
+    if (data.error?.code === "PASSWORD_CHANGE_REQUIRED")
+      window.dispatchEvent(new Event("sayinn:password-change-required"));
     if (data.error?.code === "INVENTORY_ACCESS_REQUIRED")
       window.dispatchEvent(new Event("sayinn:inventory-access-denied"));
     throw Object.assign(

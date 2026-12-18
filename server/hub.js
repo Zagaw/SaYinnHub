@@ -20,6 +20,13 @@ import { database } from "./database.js";
 import { configureHttp } from "./http.js";
 import { configureHealth } from "./health.js";
 import { registration, shopCodeSchema } from "./features/registration.js";
+import {
+  initializeProviderTables,
+  customerDetails,
+  additionalShopDetails,
+  temporaryPassword,
+  providerAudit,
+} from "./provider.js";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const now = () => new Date().toISOString();
@@ -40,12 +47,7 @@ const cookie = {
   path: "/",
   maxAge: 8 * 3600000,
 };
-const shopDetails = z.object({
-  shopCode: shopCodeSchema.optional(),
-  storeName: z.string().trim().min(1).max(150),
-});
-
-export async function createHub(db, { demo = false, openShop } = {}) {
+export async function initializeHubTables(db) {
   for (const sql of [
     "CREATE TABLE IF NOT EXISTS shops (code TEXT PRIMARY KEY, ready INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, home_code TEXT NOT NULL, home_user TEXT NOT NULL, name TEXT NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL, image TEXT NOT NULL DEFAULT '', UNIQUE(home_code,home_user), UNIQUE(home_code,username))",
@@ -53,6 +55,11 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     "CREATE TABLE IF NOT EXISTS account_sessions (id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), shop_code TEXT NOT NULL, expires TEXT NOT NULL)",
   ])
     await db.query(sql);
+  await initializeProviderTables(db);
+}
+
+export async function createHub(db, { demo = false, openShop } = {}) {
+  await initializeHubTables(db);
   const folder = path.join(
     path.dirname(process.env.DB_FILE || "data/sayinn.sqlite"),
     demo ? "shops-demo" : "shops",
@@ -99,7 +106,7 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     }
     return cache.get(code);
   }
-  async function enroll(code, user, tenant) {
+  async function enroll(code, user, tenant, finish) {
     const profile =
       (
         await tenant.query("SELECT * FROM profiles WHERE user_id=?", [user.id])
@@ -140,7 +147,11 @@ export async function createHub(db, { demo = false, openShop } = {}) {
         code,
         user.id,
       ]);
-      return (await tx.query("SELECT * FROM accounts WHERE id=?", [id]))[0];
+      const account = (
+        await tx.query("SELECT * FROM accounts WHERE id=?", [id])
+      )[0];
+      if (finish) await finish(tx, account);
+      return account;
     });
   }
   async function membership(accountId, code) {
@@ -189,7 +200,7 @@ export async function createHub(db, { demo = false, openShop } = {}) {
       }),
     );
   }
-  async function provision(d, account) {
+  async function provision(d, account, actor) {
     d.shopCode = await reserveShopCode(db);
     const tenant = await open(d.shopCode);
     connections.add(tenant);
@@ -207,14 +218,39 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     const user = (
       await tenant.query("SELECT * FROM users WHERE role='OWNER'")
     )[0];
-    if (account)
-      await db.query("INSERT INTO memberships VALUES (?,?,?)", [
-        account.id,
+    const finish = async (tx, ownerAccount) => {
+      if (!account)
+        await tx.query("INSERT INTO account_security VALUES (?,1)", [
+          ownerAccount.id,
+        ]);
+      await tx.query("INSERT INTO provider_shops VALUES (?,?,?,?)", [
         d.shopCode,
-        user.id,
+        ownerAccount.id,
+        d.storeName,
+        now(),
       ]);
-    else account = await enroll(d.shopCode, user, tenant);
-    await db.query("UPDATE shops SET ready=1 WHERE code=?", [d.shopCode]);
+      await providerAudit(
+        tx,
+        actor,
+        account ? "Customer shop created" : "Customer and shop created",
+        d.shopCode,
+        {
+          ownerAccountId: ownerAccount.id,
+          shopName: d.storeName,
+        },
+      );
+      await tx.query("UPDATE shops SET ready=1 WHERE code=?", [d.shopCode]);
+    };
+    if (account)
+      await db.transaction(async (tx) => {
+        await tx.query("INSERT INTO memberships VALUES (?,?,?)", [
+          account.id,
+          d.shopCode,
+          user.id,
+        ]);
+        await finish(tx, account);
+      });
+    else account = await enroll(d.shopCode, user, tenant, finish);
     cache.set(d.shopCode, Promise.resolve({ db: tenant, app }));
     return account;
   }
@@ -234,8 +270,12 @@ export async function createHub(db, { demo = false, openShop } = {}) {
   });
   app.post("/api/v1/auth/register", limit, async (req, res) => {
     const d = registration.parse(req.body);
-    if (d.role === "OWNER") await provision(d);
-    else {
+    if (d.role === "OWNER")
+      fail(
+        "Shop owner accounts are created by the service provider. Contact your provider to get started.",
+        403,
+      );
+    {
       const tenant = await resolve(d.shopCode);
       const id = randomUUID();
       await tenant.db.transaction(async (tx) => {
@@ -312,7 +352,14 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     const selected =
       shops.find((s) => s.code === d.shopCode && s.active) ||
       shops.find((s) => s.active);
-    if (!selected)
+    const isProvider =
+      (
+        await db.query(
+          "SELECT account_id FROM provider_admins WHERE account_id=?",
+          [account.id],
+        )
+      ).length > 0;
+    if (!selected && !isProvider)
       fail(
         shops.some((s) => s.status === "pending")
           ? "Pending: your membership is awaiting owner approval."
@@ -322,15 +369,22 @@ export async function createHub(db, { demo = false, openShop } = {}) {
         401,
       );
     const token = randomBytes(32).toString("hex");
-    await db.query("INSERT INTO account_sessions VALUES (?,?,?,?)", [
-      hash(token),
-      account.id,
-      selected.code,
-      new Date(Date.now() + 8 * 3600000).toISOString(),
-    ]);
+    const inserted = await db.query(
+      "INSERT INTO account_sessions (id,account_id,shop_code,expires) SELECT ?,?,?,? FROM accounts WHERE id=? AND password=? RETURNING id",
+      [
+        hash(token),
+        account.id,
+        selected?.code || "provider",
+        new Date(Date.now() + 8 * 3600000).toISOString(),
+        account.id,
+        account.password,
+      ],
+    );
+    if (!inserted.length)
+      fail("Credentials changed. Please sign in again.", 401);
     res
       .cookie("sayinn_session", token, cookie)
-      .cookie("sayinn_shop", selected.code, cookie)
+      .cookie("sayinn_shop", selected?.code || "provider", cookie)
       .json({ ok: true });
   });
   // Upgrade an existing, authenticated shop session without changing any credentials.
@@ -339,7 +393,7 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     if (token) {
       const existing = (
         await db.query(
-          "SELECT a.*,s.id AS session_id,s.account_id,s.shop_code,s.expires FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.id=? AND s.expires>?",
+          "SELECT a.*,s.id AS session_id,s.account_id,s.shop_code,s.expires,pa.account_id AS provider_id,COALESCE(sec.must_change_password,0) AS must_change_password FROM account_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN provider_admins pa ON pa.account_id=a.id LEFT JOIN account_security sec ON sec.account_id=a.id WHERE s.id=? AND s.expires>?",
           [hash(token), now()],
         )
       )[0];
@@ -387,6 +441,15 @@ export async function createHub(db, { demo = false, openShop } = {}) {
         }
       }
       if (session) {
+        if (!Object.hasOwn(account, "must_change_password")) {
+          const flags = (
+            await db.query(
+              "SELECT pa.account_id AS provider_id,COALESCE(sec.must_change_password,0) AS must_change_password FROM accounts a LEFT JOIN provider_admins pa ON pa.account_id=a.id LEFT JOIN account_security sec ON sec.account_id=a.id WHERE a.id=?",
+              [account.id],
+            )
+          )[0];
+          account = { ...account, ...flags };
+        }
         req.accountSession = session;
         req.account = account;
       }
@@ -398,6 +461,29 @@ export async function createHub(db, { demo = false, openShop } = {}) {
       return res
         .status(401)
         .json({ error: { message: "Please sign in to continue." } });
+    next();
+  };
+  app.use("/api/v1", (req, res, next) => {
+    if (
+      req.account?.must_change_password &&
+      !["GET /status", "PUT /profile/password", "POST /auth/logout"].includes(
+        req.method + " " + req.path,
+      )
+    )
+      return res.status(428).json({
+        error: {
+          code: "PASSWORD_CHANGE_REQUIRED",
+          message: "Change your temporary password before using your account.",
+        },
+      });
+    next();
+  });
+  const providerOnly = (req, res, next) => {
+    if (!req.account) return authenticated(req, res, next);
+    if (!req.account.provider_id)
+      return res.status(403).json({
+        error: { message: "Provider administrator access required." },
+      });
     next();
   };
   app.get("/api/v1/status", async (req, res) =>
@@ -424,10 +510,116 @@ export async function createHub(db, { demo = false, openShop } = {}) {
       homeCode: req.account.home_code,
     }),
   );
-  app.post("/api/v1/account/shops", authenticated, limit, async (req, res) => {
-    const d = shopDetails.parse(req.body);
-    await provision(d, req.account);
-    res.status(201).json({ ok: true, shopCode: d.shopCode });
+  app.post("/api/v1/account/shops", authenticated, (_req, res) =>
+    res.status(403).json({
+      error: {
+        message:
+          "New shops are created by the service provider. Contact your provider to add another shop.",
+      },
+    }),
+  );
+  let directorySync;
+  function syncDirectory() {
+    if (!directorySync) {
+      directorySync = (async () => {
+        const legacy = await db.query(
+          "SELECT code FROM shops WHERE ready=1 AND code NOT IN (SELECT shop_code FROM provider_shops)",
+        );
+        if (
+          !(
+            await db.query(
+              "SELECT shop_code FROM provider_shops WHERE shop_code='main'",
+            )
+          ).length
+        )
+          legacy.push({ code: "main" });
+        for (const { code } of legacy) {
+          const tenant = await resolve(code);
+          const owner = (
+            await tenant.db.query(
+              "SELECT * FROM users WHERE role='OWNER' LIMIT 1",
+            )
+          )[0];
+          if (!owner) continue;
+          const account = await enroll(code, owner, tenant.db);
+          const config = JSON.parse(
+            (await tenant.db.query("SELECT value FROM settings WHERE id=1"))[0]
+              ?.value || "{}",
+          );
+          await db.query(
+            "INSERT INTO provider_shops VALUES (?,?,?,?) ON CONFLICT(shop_code) DO NOTHING",
+            [code, account.id, config.storeName || code, now()],
+          );
+        }
+      })();
+      directorySync.catch(() => {
+        directorySync = undefined;
+      });
+    }
+    return directorySync;
+  }
+  app.get("/api/v1/provider/dashboard", providerOnly, async (req, res) => {
+    await syncDirectory();
+    const [shops, customers, events] = await Promise.all([
+      db.query(
+        "SELECT p.*,a.name AS owner_name,a.username,a.home_code FROM provider_shops p JOIN accounts a ON a.id=p.owner_account_id ORDER BY p.created DESC,p.shop_code",
+      ),
+      db.query(
+        "SELECT DISTINCT a.id,a.name,a.username,a.email,a.phone,a.home_code,COALESCE(sec.must_change_password,0) AS must_change_password FROM accounts a JOIN provider_shops p ON p.owner_account_id=a.id LEFT JOIN account_security sec ON sec.account_id=a.id ORDER BY a.name,a.id",
+      ),
+      db.query(
+        "SELECT p.*,a.name AS actor_name FROM provider_audit p JOIN accounts a ON a.id=p.actor ORDER BY p.created DESC,p.id DESC LIMIT 100",
+      ),
+    ]);
+    res.json({
+      shops,
+      customers: customers.map((c) => ({
+        ...c,
+        mustChangePassword: !!c.must_change_password,
+        must_change_password: undefined,
+      })),
+      audit: events,
+    });
+  });
+  app.post(
+    "/api/v1/provider/customers",
+    providerOnly,
+    limit,
+    async (req, res) => {
+      const d = customerDetails.parse(req.body);
+      const password = temporaryPassword();
+      const account = await provision(
+        { ...d, password },
+        undefined,
+        req.account,
+      );
+      res.status(201).json({
+        ok: true,
+        accountId: account.id,
+        shopCode: account.home_code,
+        username: account.username,
+        temporaryPassword: password,
+        mustChangePassword: true,
+      });
+    },
+  );
+  app.post("/api/v1/provider/shops", providerOnly, limit, async (req, res) => {
+    const d = additionalShopDetails.parse(req.body);
+    await syncDirectory();
+    const account = (
+      await db.query(
+        "SELECT a.* FROM accounts a JOIN provider_shops p ON p.owner_account_id=a.id WHERE a.id=? LIMIT 1",
+        [d.ownerAccountId],
+      )
+    )[0];
+    if (!account) fail("Customer account not found.", 404);
+    await provision(d, account, req.account);
+    res.status(201).json({
+      ok: true,
+      shopCode: d.shopCode,
+      ownerAccountId: account.id,
+      homeCode: account.home_code,
+    });
   });
   app.post(
     "/api/v1/account/shops/join",
@@ -512,10 +704,22 @@ export async function createHub(db, { demo = false, openShop } = {}) {
       if (d.password === d.currentPassword)
         fail("Choose a different new password.");
       await db.transaction(async (tx) => {
-        await tx.query("UPDATE accounts SET password=? WHERE id=?", [
-          passwordHash(d.password),
+        const changed = await tx.query(
+          "UPDATE accounts SET password=? WHERE id=? AND password=? RETURNING id",
+          [passwordHash(d.password), req.account.id, req.account.password],
+        );
+        if (!changed.length)
+          fail("Credentials changed. Please sign in again.", 409);
+        await tx.query("DELETE FROM account_security WHERE account_id=?", [
           req.account.id,
         ]);
+        if (req.account.provider_id)
+          await providerAudit(
+            tx,
+            req.account,
+            "Provider password changed",
+            req.account.id,
+          );
         await tx.query(
           "DELETE FROM account_sessions WHERE account_id=? AND id<>?",
           [req.account.id, req.accountSession.id],
@@ -587,6 +791,24 @@ export async function createHub(db, { demo = false, openShop } = {}) {
             409,
           );
         const link = await membership(req.account.id, code);
+        if (
+          !link &&
+          req.account.provider_id &&
+          req.path === "/api/v1/workspace"
+        )
+          return res.json({
+            providerOnly: true,
+            shopCode: "provider",
+            accountHomeCode: req.account.home_code,
+            user: {
+              id: req.account.id,
+              name: req.account.name,
+              username: req.account.username,
+              role: "PROVIDER",
+              isProviderAdmin: true,
+              canManageInventory: false,
+            },
+          });
         if (!link?.user.active)
           fail(
             "Your access to this shop is disabled. Choose another shop from the shop selector.",
@@ -618,6 +840,7 @@ export async function createHub(db, { demo = false, openShop } = {}) {
                 email: req.account.email,
                 phone: req.account.phone,
                 image: req.account.image ? "/api/v1/account/image" : "",
+                isProviderAdmin: !!req.account.provider_id,
               };
               body.accountHomeCode = req.account.home_code;
               body.team = body.team.map((u) => ({
@@ -642,6 +865,7 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     if (status === 500) console.error(err);
     res.status(status).json({
       error: {
+        ...(err.code && err.status ? { code: err.code } : {}),
         message:
           err instanceof z.ZodError
             ? err.issues

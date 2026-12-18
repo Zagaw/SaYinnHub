@@ -1,3 +1,4 @@
+import { providerAgent, provisionCustomer } from "./helpers/provider.js";
 // Explicit opt-in: npm run test:postgres. Only generated disposable schemas
 // are used; the public schema and migrated shop schemas are never test targets.
 import { test } from "node:test";
@@ -226,18 +227,15 @@ test(
         openShop: (code) =>
           database("", path.join(folder, "shops", code + ".sqlite")),
       });
-      await request(hub)
-        .post("/api/v1/auth/register")
-        .send({
-          role: "OWNER",
-          name: "Migration Test",
-          username: "migrator",
-          email: "migration@example.com",
-          phone: "09123456789",
-          password: "Migration123!",
-          storeName: "Migration Test Shop",
-        })
-        .expect(201);
+      const provider = await providerAgent(sqlite, hub);
+      await provisionCustomer(provider, hub, {
+        name: "Migration Test",
+        username: "migrator",
+        email: "migration@example.com",
+        phone: "09123456789",
+        password: "Migration123!",
+        storeName: "Migration Test Shop",
+      });
       const workspace = readWorkspace(file);
       const expectedSales = workspace.sources[0].tables.find(
         (t) => t.name === "sales",
@@ -255,7 +253,7 @@ test(
       );
       assert.equal(
         report.schemas[0].tables.find((t) => t.name === "accounts").rows,
-        1,
+        2,
       );
       await assert.rejects(
         migrateWorkspace(client, workspace, { rootSchema, tenantSchema }),
@@ -404,6 +402,129 @@ test(
       const existing = await lease.pool.query(
         "SELECT schema_name FROM information_schema.schemata WHERE schema_name=$1",
         [name],
+      );
+      await cleanup(
+        lease.pool,
+        existing.rows.map((r) => r.schema_name),
+      );
+      await lease.close();
+    }
+  },
+);
+
+test(
+  "PostgreSQL provider dashboard provisions isolated customers, requires password activation, and links additional shops",
+  { timeout: 240000 },
+  async () => {
+    const rootSchema = schema(),
+      tenantSchemas = new Map();
+    const lease = acquirePostgres(url);
+    let db, app;
+    try {
+      db = await database(url, ":memory:", rootSchema);
+      app = await createHub(db, {
+        openShop: (code) => {
+          if (!tenantSchemas.has(code)) tenantSchemas.set(code, schema());
+          return database(url, ":memory:", tenantSchemas.get(code));
+        },
+      });
+      const provider = await providerAgent(db, app);
+      assert.equal(
+        (await provider.get("/api/v1/workspace").expect(200)).body.providerOnly,
+        true,
+      );
+      const details = {
+        name: "PG Customer",
+        username: "pg-customer",
+        email: "pg@example.com",
+        phone: "09123456789",
+        storeName: "PG Test Shop",
+      };
+      await request(app)
+        .post("/api/v1/auth/register")
+        .send({ ...details, role: "OWNER", password: "BlockedOwner123!" })
+        .expect(403);
+      const created = (
+        await provider
+          .post("/api/v1/provider/customers")
+          .send(details)
+          .expect(201)
+      ).body;
+      const owner = request.agent(app);
+      await owner
+        .post("/api/v1/auth/login")
+        .send({
+          shopCode: created.shopCode,
+          username: created.username,
+          password: created.temporaryPassword,
+        })
+        .expect(200);
+      assert.equal(
+        (await owner.get("/api/v1/workspace").expect(428)).body.error.code,
+        "PASSWORD_CHANGE_REQUIRED",
+      );
+      await owner
+        .put("/api/v1/profile/password")
+        .send({
+          currentPassword: created.temporaryPassword,
+          password: "CustomerPrivate123!",
+        })
+        .expect(200);
+      assert.equal(
+        (await owner.get("/api/v1/workspace").expect(200)).body.user
+          .isProviderAdmin,
+        false,
+      );
+      await owner.get("/api/v1/provider/dashboard").expect(403);
+      await owner
+        .post("/api/v1/account/shops")
+        .send({ storeName: "Denied" })
+        .expect(403);
+      const additional = (
+        await provider
+          .post("/api/v1/provider/shops")
+          .send({ ownerAccountId: created.accountId, storeName: "PG Branch" })
+          .expect(201)
+      ).body;
+      await owner
+        .post("/api/v1/account/shops/switch")
+        .send({ shopCode: additional.shopCode })
+        .expect(200);
+      const workspace = (await owner.get("/api/v1/workspace").expect(200)).body;
+      assert.equal(workspace.settings.storeName, "PG Branch");
+      assert.equal(workspace.products.length, 0);
+      const dashboard = (
+        await provider.get("/api/v1/provider/dashboard").expect(200)
+      ).body;
+      assert.equal(dashboard.customers.length, 1);
+      assert.equal(dashboard.shops.length, 2);
+      assert.equal(dashboard.customers[0].mustChangePassword, false);
+      assert.equal(
+        JSON.stringify(dashboard).includes(created.temporaryPassword),
+        false,
+      );
+      assert.notEqual(
+        tenantSchemas.get(created.shopCode),
+        tenantSchemas.get(additional.shopCode),
+      );
+      assert.equal(
+        (
+          await db.query(
+            "SELECT m.* FROM memberships m JOIN provider_admins p ON p.account_id=m.account_id",
+          )
+        ).length,
+        0,
+      );
+      await assert.rejects(
+        db.query("DELETE FROM provider_audit"),
+        /insert-only/,
+      );
+    } finally {
+      await app?.closeShops();
+      await db?.close();
+      const existing = await lease.pool.query(
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name=ANY($1)",
+        [[rootSchema, ...tenantSchemas.values()]],
       );
       await cleanup(
         lease.pool,

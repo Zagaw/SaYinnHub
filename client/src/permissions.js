@@ -1,4 +1,6 @@
 export function canAccessPage(page, user) {
+  if (page === "Provider") return user.isProviderAdmin === true;
+  if (user.role === "PROVIDER") return false;
   if (user.role === "OWNER")
     return [
       "Overview",

@@ -35,7 +35,7 @@ export function Landing({ go }) {
             href="#Register"
             onClick={() => go("Register")}
           >
-            {tr("Register")}
+            {tr("Join a shop")}
           </a>
         </nav>
       </header>
@@ -54,12 +54,17 @@ export function Landing({ go }) {
               "Bring your counter, products, stock, and customers together. Spend less time on paperwork and more time growing your business.",
             )}
           </p>
-          <Button kind="primary" onClick={() => go("Register")}>
-            {tr("Start your workspace ")}
+          <Button kind="primary" onClick={() => go("Login")}>
+            {tr("Sign in to your shop")}
             <ArrowUpRight size={19} />
           </Button>
-          <a href="#Login" onClick={() => go("Login")}>
-            {tr("Already have an account? Login")}
+          <p>
+            {tr(
+              "New business customer? Your service provider will create your shop and owner account.",
+            )}
+          </p>
+          <a href="#Register" onClick={() => go("Register")}>
+            {tr("Register as a member")}
           </a>
         </div>
         <div className="landing-art" aria-hidden="true">

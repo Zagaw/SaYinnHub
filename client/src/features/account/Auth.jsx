@@ -11,8 +11,8 @@ import {
 import { api } from "../../api";
 import { Brand, Button, Field } from "../../components/ui";
 export function Auth({ done, status, register, back, shopCode, login }) {
-  const [role, setRole] = useState("OWNER"),
-    [success, setSuccess] = useState(null),
+  const role = "MEMBER";
+  const [success, setSuccess] = useState(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   async function submit(e) {
@@ -103,7 +103,7 @@ export function Auth({ done, status, register, back, shopCode, login }) {
           <p>
             {register
               ? tr(
-                  "Start with your own shop or join a team. You can create and join more shops after signing in.",
+                  "Register as a member to join an existing shop. Owner accounts and new shops are created by the service provider.",
                 )
               : tr("Sign in and pick up where you left off.")}
           </p>
@@ -137,31 +137,6 @@ export function Auth({ done, status, register, back, shopCode, login }) {
             <form onSubmit={submit}>
               {register && (
                 <>
-                  <fieldset className="registration-roles">
-                    <legend>{tr("How will you use SaYinn Hub?")}</legend>
-                    <label className={role === "OWNER" ? "selected" : ""}>
-                      <input
-                        type="radio"
-                        name="role"
-                        value="OWNER"
-                        checked={role === "OWNER"}
-                        onChange={() => setRole("OWNER")}
-                      />
-                      <strong>{tr("Owner")}</strong>
-                      <span>{tr("Create and manage your own shop.")}</span>
-                    </label>
-                    <label className={role === "MEMBER" ? "selected" : ""}>
-                      <input
-                        type="radio"
-                        name="role"
-                        value="MEMBER"
-                        checked={role === "MEMBER"}
-                        onChange={() => setRole("MEMBER")}
-                      />
-                      <strong>{tr("Member")}</strong>
-                      <span>{tr("Join a shop and work with its team.")}</span>
-                    </label>
-                  </fieldset>
                   <h3 className="registration-section">
                     {tr("Your personal information")}
                   </h3>
@@ -193,48 +168,29 @@ export function Auth({ done, status, register, back, shopCode, login }) {
                     />
                   </div>
                   <h3 className="registration-section">
-                    {role === "OWNER"
-                      ? tr("Your new shop")
-                      : tr("Join your shop")}
+                    {tr("Join your shop")}
                   </h3>
-                  {role === "OWNER" && (
-                    <Field
-                      label={tr("Shop name")}
-                      name="storeName"
-                      placeholder={tr("Your lovely shop")}
-                      maxLength={150}
-                      required
-                    />
-                  )}
                 </>
               )}
-              {(!register || role === "MEMBER") && (
+              {
                 <Field
                   label={tr("Shop code")}
                   name="shopCode"
-                  placeholder={
-                    register && role === "OWNER"
-                      ? tr("e.g. yaya-beauty")
-                      : tr("Enter your shop code")
-                  }
+                  placeholder={tr("Enter your shop code")}
                   defaultValue={register ? "" : shopCode}
                   required
                   minLength={3}
                   maxLength={40}
                   pattern="[a-z0-9]+(-[a-z0-9]+)*"
                 />
-              )}
+              }
               <p className="registration-hint">
                 {register
-                  ? role === "OWNER"
-                    ? tr(
-                        "A secure shop code is generated automatically. Keep it for signing in and inviting your team.",
-                      )
-                    : tr(
-                        "Ask your owner for this code. Members get cashier access only after the owner approves their request.",
-                      )
+                  ? tr(
+                      "Ask your owner for this code. Members get cashier access only after the owner approves their request.",
+                    )
                   : tr(
-                      "Use main for the original workspace, or the code created during registration.",
+                      "Use the sign-in shop code supplied by your provider or shop owner.",
                     )}
               </p>
               {register && (
@@ -290,9 +246,7 @@ export function Auth({ done, status, register, back, shopCode, login }) {
                 {busy
                   ? tr("Just a moment…")
                   : register
-                    ? role === "OWNER"
-                      ? tr("Create my shop")
-                      : tr("Request to join shop")
+                    ? tr("Request to join shop")
                     : tr("Sign in")}
                 <ArrowRight size={17} />
               </Button>
@@ -307,7 +261,7 @@ export function Auth({ done, status, register, back, shopCode, login }) {
             ) : (
               <>
                 {tr("New to SaYinn Hub? ")}
-                <a href="#Register">{tr("Register")}</a>
+                <a href="#Register">{tr("Register as a member")}</a>
               </>
             )}
           </p>
