@@ -24,6 +24,16 @@ const definitions = {
     }),
     "Products",
   ),
+  unsold_products: definition(
+    "Find products with NO recorded sales. Use this directly for 'what item has not been sold yet', 'never sold', 'unsold products', or products not sold during a period. Omit start/end to check ALL recorded sales history, not just recent/top products. A sale still counts if it was later returned. Owners see shop history; cashiers see only products they personally have not sold, never shop-wide sales absence.",
+    z.object({
+      start: date.optional(),
+      end: date.optional(),
+      includeArchived: z.boolean().default(false),
+      limit,
+    }),
+    "Products",
+  ),
   inventory_summary: definition(
     "Current inventory totals, low stock and out-of-stock counts. Inventory access required. Stock cost value is owner-only.",
     z.object({}),
@@ -297,6 +307,75 @@ export function createDataTools(db, user, { signal } = {}) {
         shown: items.length,
         items,
         partial: matched > items.length,
+      };
+    } else if (name === "unsold_products") {
+      if (args.includeArchived && !canInventory(user))
+        throw new AssistantError(
+          "AI_TOOL_DENIED",
+          "Inventory access is required for this question.",
+          403,
+        );
+      if (!!args.start !== !!args.end)
+        throw new AssistantError(
+          "AI_INVALID_RANGE",
+          "Provide both a start date and an end date, or omit both for all recorded history.",
+          400,
+        );
+      const salesWhere = [],
+        params = [];
+      if (!owner) {
+        salesWhere.push("s.user_id=?");
+        params.push(user.id);
+      }
+      if (args.start) {
+        range = { start: args.start, end: args.end };
+        salesWhere.push("s.created>=? AND s.created<?");
+        params.push(...dateRange(args));
+      }
+      const where = salesWhere.length
+        ? " WHERE " + salesWhere.join(" AND ")
+        : "";
+      const receipts = (
+        await db.query("SELECT COUNT(*) AS count FROM sales s" + where, params)
+      )[0].count;
+      if (receipts > 100_000)
+        throw new AssistantError(
+          "AI_RANGE_TOO_LARGE",
+          "This history contains too many sales. Please choose a shorter date range.",
+          400,
+        );
+      // Build the sold-ID set once in SQL. Never infer 'never sold' from a
+      // bounded top-products list or a recent workspace snapshot.
+      const pg = db.dialect === "postgres";
+      const lineId = pg
+        ? "line.value->>'id'"
+        : "json_extract(line.value,'$.id')";
+      const lineQty = pg
+        ? "CAST(line.value->>'qty' AS NUMERIC)"
+        : "json_extract(line.value,'$.qty')";
+      const from = pg
+        ? "sales s CROSS JOIN LATERAL jsonb_array_elements(s.lines::jsonb) AS line(value)"
+        : "sales s JOIN json_each(s.lines) AS line ON 1=1";
+      const cte = `WITH sold AS (SELECT DISTINCT ${lineId} AS product_id FROM ${from}${where}${where ? " AND " : " WHERE "}${lineQty}>0)`;
+      const unsold = ` FROM products p LEFT JOIN sold ON sold.product_id=p.id WHERE sold.product_id IS NULL${args.includeArchived ? "" : " AND p.archived=0"}`;
+      const matched = (
+        await db.query(cte + " SELECT COUNT(*) AS count" + unsold, params)
+      )[0].count;
+      const items = await db.query(
+        cte +
+          ` SELECT p.id,p.name,p.variant,p.sku,p.category,p.price,p.stock,p.archived${owner ? ",p.cost" : ""}` +
+          unsold +
+          " ORDER BY p.name,p.id LIMIT ?",
+        [...params, args.limit],
+      );
+      data = {
+        matched,
+        shown: items.length,
+        items,
+        partial: matched > items.length,
+        receiptsChecked: receipts,
+        basis:
+          "No positive-quantity sale line in the selected period, or all recorded history when no period is specified. Returned sales still count as sold. Cashier results use only that cashier's sales, not other staff sales.",
       };
     } else if (name === "inventory_summary") {
       const row = (

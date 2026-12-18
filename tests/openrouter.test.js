@@ -5,7 +5,7 @@ import {
   createOpenRouter,
   defaultModels,
 } from "../server/ai/openrouter.js";
-import { validateCalls } from "../server/ai/tools.js";
+import { toolDefinitions, validateCalls } from "../server/ai/tools.js";
 
 const model = defaultModels[0],
   backup = defaultModels[1];
@@ -41,7 +41,7 @@ const reply = (id, text = "Ready") => ({
 const run = (client, options = {}) =>
   client.complete({
     messages: [],
-    tools: [],
+    tools: toolDefinitions({ role: "OWNER" }),
     signal: AbortSignal.timeout(3000),
     reserve: async () => {},
     validate: validateCalls,
@@ -171,6 +171,31 @@ test("key rejection stops fallbacks and does not expose upstream secrets", async
     (e) => e.code === "AI_KEY_REJECTED" && !e.message.includes("test-secret"),
   );
   assert.equal(count, 1);
+});
+
+test("answer-only completion rejects new lookups even when they are otherwise valid tools", async () => {
+  let requests = 0;
+  const client = createOpenRouter({
+    config: config(),
+    fetchImpl: async (url) => {
+      if (url.endsWith("/models")) return Response.json(catalog());
+      requests++;
+      const body = reply(requests === 1 ? model : backup);
+      if (requests === 1)
+        body.choices[0].message.tool_calls[0].function = {
+          name: "inventory_summary",
+          arguments: "{}",
+        };
+      return Response.json(body);
+    },
+  });
+  const result = await run(client, {
+    tools: toolDefinitions({ role: "OWNER" }).filter(
+      (t) => t.function.name === "respond",
+    ),
+  });
+  assert.equal(result.result[0].name, "respond");
+  assert.equal(requests, 2);
 });
 test("account rate limits and catalog outages fail without relaxing host or privacy filters", async () => {
   const limited = createOpenRouter({

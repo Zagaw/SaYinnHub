@@ -105,6 +105,33 @@ test(
         query: "%_!",
       });
       assert.equal(search.data.matched, 0);
+      const p = (
+        await db.query("SELECT category,image FROM products LIMIT 1")
+      )[0];
+      const neverSold = await owner
+        .post("/api/v1/products")
+        .send({
+          name: "Synthetic never sold item",
+          variant: "Standard",
+          category: p.category,
+          price: 100,
+          cost: 40,
+          stock: 1,
+          threshold: 1,
+          image: p.image,
+        })
+        .expect(201);
+      const unsold = await createDataTools(db, {
+        ...user,
+        role: "OWNER",
+        canManageInventory: true,
+      })("unsold_products", {});
+      assert.ok(
+        unsold.data.items.some((item) => item.id === neverSold.body.id),
+      );
+      assert.equal(unsold.range, undefined);
+      const ownUnsold = await createDataTools(db, user)("unsold_products", {});
+      assert.ok(ownUnsold.data.items.every((item) => !("cost" in item)));
       await db.query("INSERT INTO ai_daily_usage VALUES (?,?,30)", [
         user.id,
         today,

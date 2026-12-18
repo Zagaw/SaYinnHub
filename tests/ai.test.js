@@ -327,18 +327,146 @@ test("daily and per-turn request bounds fail safely without saving partial conve
   assert.equal((await cashier.get("/api/v1/ai/chat")).body.messages.length, 0);
 });
 
-test("repeated tool requests stop at the round bound and submitted secrets never reach OpenRouter", async () => {
+test("repeated lookups are reused and force a final answer; submitted secrets never reach OpenRouter", async () => {
   const blocked = await ask(
     owner,
     "OPENROUTER_API_KEY=private-do-not-send",
   ).expect(400);
   assert.equal(blocked.body.error.code, "AI_SECRET_INPUT");
   assert.equal(sent.length, 0);
-  handler = () => [tool("system_help", { topic: "general" })];
-  const result = await ask(owner).expect(400);
-  assert.equal(result.body.error.code, "AI_STEP_LIMIT");
-  assert.equal(sent.length, 5);
-  assert.equal((await owner.get("/api/v1/ai/chat")).body.messages.length, 0);
+  handler = (body) =>
+    body.tools.length === 1
+      ? [tool("respond", { text: "Here is the permitted help. [S1]" })]
+      : [tool("system_help", { topic: "general" })];
+  const result = await ask(owner).expect(200);
+  assert.equal(result.body.answer.sources.length, 1);
+  assert.equal(sent.length, 3);
+  assert.equal(result.body.requests, 3);
+  assert.equal(sent.at(-1).tools[0].function.name, "respond");
+});
+
+test("never-sold products use all history, exclude returned sales, respect dates, archive access and cashier scope", async () => {
+  const own = createDataTools(db, ownerUser()),
+    mine = createDataTools(db, cashierUser());
+  await db.query("DELETE FROM refunds");
+  await db.query("DELETE FROM sales");
+  const ps = await db.query("SELECT * FROM products ORDER BY id");
+  const shift = (await db.query("SELECT id FROM shifts LIMIT 1"))[0].id;
+  const add = async (p, id, userId, created, returned = false) =>
+    db.query("INSERT INTO sales VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+      id,
+      id,
+      userId,
+      shift,
+      null,
+      created,
+      100,
+      0,
+      0,
+      100,
+      0,
+      JSON.stringify([
+        { id: p.id, name: p.name, price: 100, cost: 40, qty: 1 },
+      ]),
+      "[]",
+      JSON.stringify(
+        returned ? [{ productId: p.id, qty: 1, amount: 100 }] : [],
+      ),
+      id,
+      "hash",
+    ]);
+  await add(
+    ps[0],
+    "historic-owner-sale",
+    ownerUser().id,
+    "1999-01-01T00:00:00.000Z",
+  );
+  await add(
+    ps[1],
+    "cashier-returned",
+    cashierUser().id,
+    "2000-01-01T00:00:00.000Z",
+    true,
+  );
+  await db.query("UPDATE products SET archived=1 WHERE id=?", [ps[2].id]);
+  const all = (await own("unsold_products", {})).data;
+  assert.equal(all.matched, ps.length - 3);
+  assert.ok(
+    all.items.every((p) => ![ps[0].id, ps[1].id, ps[2].id].includes(p.id)),
+  );
+  assert.ok(all.items.every((p) => "cost" in p));
+  assert.equal(
+    (await own("unsold_products", { includeArchived: true })).data.matched,
+    ps.length - 2,
+  );
+  const personal = (await mine("unsold_products", {})).data;
+  assert.ok(personal.items.some((p) => p.id === ps[0].id));
+  assert.ok(personal.items.every((p) => !("cost" in p)));
+  assert.ok(personal.items.every((p) => p.id !== ps[1].id));
+  await assert.rejects(
+    mine("unsold_products", { includeArchived: true }),
+    /Inventory access/,
+  );
+  const period = (
+    await own("unsold_products", { start: "2000-01-01", end: "2000-01-01" })
+  ).data;
+  assert.ok(period.items.some((p) => p.id === ps[0].id));
+  assert.equal(
+    period.items.some((p) => p.id === ps[1].id),
+    false,
+  );
+  await assert.rejects(own("unsold_products", { start: "2000-01-01" }), /both/);
+  const partial = (await own("unsold_products", { limit: 1 })).data;
+  assert.equal(partial.items.length, 1);
+  assert.equal(partial.partial, true);
+});
+
+test("the unsold-item question completes with one lookup and one answer", async () => {
+  handler = (body) =>
+    body.messages.at(-1).role === "tool"
+      ? [
+          tool("respond", {
+            text: "These products have no recorded sales. [S1]",
+          }),
+        ]
+      : [tool("unsold_products", {})];
+  const result = await ask(owner, "what item has not been sold yet?").expect(
+    200,
+  );
+  assert.equal(result.body.requests, 2);
+  assert.equal(result.body.answer.sources.length, 1);
+  assert.equal(result.body.answer.sources[0].title, "unsold_products");
+  assert.equal(result.body.answer.sources[0].range, undefined);
+});
+
+test("fallback attempts cannot consume the three requests reserved to finish an answer", async () => {
+  aiClient.complete = async ({ messages, tools, reserve, validate }) => {
+    if (tools.length > 1) {
+      // Two failed providers, then one successful data request.
+      await reserve();
+      await reserve();
+      await reserve();
+      const message = {
+        role: "assistant",
+        content: null,
+        tool_calls: [tool("inventory_summary", {})],
+      };
+      return { model: "synthetic-data", message, result: validate(message) };
+    }
+    // The last backup must still have enough budget to produce the answer.
+    await reserve();
+    await reserve();
+    await reserve();
+    const message = {
+      role: "assistant",
+      content: null,
+      tool_calls: [tool("respond", { text: "Inventory checked. [S1]" })],
+    };
+    return { model: "synthetic-answer", message, result: validate(message) };
+  };
+  const result = await ask(owner).expect(200);
+  assert.equal(result.body.requests, 7);
+  assert.equal(result.body.answer.sources.length, 1);
 });
 
 test("root account logout during generation invalidates the answer before any tool data leaves the shop", async () => {

@@ -16,6 +16,7 @@ import { t as tr, getLanguage } from "../../i18n";
 
 const titles = {
   search_products: "Products",
+  unsold_products: "Unsold products",
   inventory_summary: "Inventory snapshot",
   categories: "Categories",
   sales_summary: "Sales summary",
@@ -123,7 +124,7 @@ function SourceCard({ source, go }) {
             ))}
           </div>
         )}
-        {source.title === "search_products" && (
+        {["search_products", "unsold_products"].includes(source.title) && (
           <div className="ai-result-list">
             {d.items.map((p) => (
               <div key={p.id}>
@@ -217,7 +218,21 @@ function SourceCard({ source, go }) {
             )}
           </p>
         )}
-        {d.basis && (
+        {source.title === "unsold_products" && (
+          <p className="ai-source-note">
+            {tr(
+              source.range
+                ? "Products with no recorded sales in this period. Returned sales still count as sold."
+                : "Products with no sales in all recorded history. Returned sales still count as sold.",
+            )}
+            {source.scope !== "shop" &&
+              " " +
+                tr(
+                  "These results use only your own sales, not other staff sales.",
+                )}
+          </p>
+        )}
+        {d.basis && source.title !== "unsold_products" && (
           <p className="ai-source-note">
             {tr(
               "Sales are grouped by sale date, with all recorded returns to date. Gross profit is an estimate; expenses are not included.",

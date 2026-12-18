@@ -61,6 +61,7 @@ The new `ai_chats` and `ai_daily_usage` tables are additive and created automati
 ## Supported questions
 
 - Product search by name, SKU, variant or category; prices and available stock.
+- Unsold products: checks for absence of any positive-quantity sale line across all recorded history, or within an optional selected period. A sale later returned still counts as having been sold. Active products are included by default; archived products require inventory access. For cashiers, the result means not sold **by that cashier**, rather than not sold shop-wide. This uses database JSON queries, not a truncated top-products list.
 - Low-stock/out-of-stock inventory summaries, categories and product stock movements (inventory permission required).
 - Inclusive date-range sales totals, recent receipts, top products and daily net receipts.
 - Owner estimated gross profit from historical sale-line costs and returns.
@@ -77,7 +78,7 @@ Each answer includes expandable source cards with scope, range, retrieval time a
 
 OpenRouter currently allows the standard free variants 20 requests/minute and 50/day without a qualifying credit purchase. This is shared across the account, including all shops, users, tests and other applications using that account. Switching models or API keys does not multiply the allowance. A question normally uses multiple requests.
 
-The application additionally enforces five submitted questions per user/shop/minute, 30 attempted inference requests per user/shop/Yangon day, seven inference attempts per answer, five tool rounds and a 55-second overall deadline. Per-user daily usage is stored in the shop database and survives backend restarts. The in-process concurrency guard and minute limiter apply per backend replica; SQL revision checks protect writes across replicas. OpenRouter enforces its shared account quota. Normal POS functionality continues when AI is disabled, rate-limited or offline.
+The application additionally enforces five submitted questions per user/shop/minute, 30 attempted inference requests per user/shop/Yangon day, seven inference attempts per answer and a 55-second overall deadline. Data gathering is limited to three rounds and four attempted inference requests, reserving up to three attempts for a final answer. Repeated identical lookups reuse the original source and trigger an answer-only completion. Only `respond` is offered during that final phase; returned calls to any unoffered tool are rejected before execution. Internal completion failures are reported separately from provider or user daily quota limits. Per-user daily usage is stored in the shop database and survives backend restarts. The in-process concurrency guard and minute limiter apply per backend replica; SQL revision checks protect writes across replicas. OpenRouter enforces its shared account quota. Normal POS functionality continues when AI is disabled, rate-limited or offline.
 
 Provider errors, raw upstream responses, API keys and prompts are never logged by the adapter. It returns actionable categories for invalid keys, quota limits, unavailable catalog/models and stale permissions/conversations.
 

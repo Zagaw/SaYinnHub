@@ -182,6 +182,9 @@ export function createOpenRouter({
             continue;
           const message = body.choices?.[0]?.message;
           const result = validate(message);
+          const offered = new Set(tools.map((t) => t.function.name));
+          if (result.some((call) => !offered.has(call.name)))
+            throw new Error("Model requested an unoffered tool");
           cooldowns.delete(model);
           return {
             model,

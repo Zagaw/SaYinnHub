@@ -1,5 +1,10 @@
 {
   "AI Assistant": "AI အကူအညီ",
+  "Unsold products": "မရောင်းရသေးသော ပစ္စည်းများ",
+  "Products with no recorded sales in this period. Returned sales still count as sold.": "ဤကာလအတွင်း ရောင်းချထားသည့် မှတ်တမ်းမရှိသော ပစ္စည်းများဖြစ်သည်။ ပြန်အမ်းထားသည့် အရောင်းများကိုလည်း ရောင်းပြီးဟု တွက်ထားသည်။",
+  "Products with no sales in all recorded history. Returned sales still count as sold.": "ရရှိနိုင်သည့် မှတ်တမ်းအားလုံးအရ မရောင်းရသေးသော ပစ္စည်းများဖြစ်သည်။ ပြန်အမ်းထားသည့် အရောင်းများကိုလည်း ရောင်းပြီးဟု တွက်ထားသည်။",
+  "These results use only your own sales, not other staff sales.": "ဤရလဒ်များသည် သင့်အရောင်းမှတ်တမ်းကိုသာ အခြေခံပြီး အခြားဝန်ထမ်းများ၏ အရောင်း မပါဝင်ပါ။",
+  "The assistant could not finish its answer within the request limit. Please try again.": "အကူအညီစနစ်သည် သတ်မှတ်ထားသည့် တောင်းဆိုမှုအရေအတွက်အတွင်း အဖြေမပြီးနိုင်ပါ။ ပြန်လည်ကြိုးစားပါ။",
   "Stock cost value": "လက်ကျန်၏ ကုန်ကျတန်ဖိုး",
   "Opening cash": "အစငွေသား",
   "Expected cash": "ရှိသင့်သည့် ငွေသား",
