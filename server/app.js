@@ -5,6 +5,7 @@ import {
   registerPayments,
 } from "./features/payments.js";
 import { generatedSku } from "./features/products.js";
+import { inventoryUser, requireInventory } from "./permissions.js";
 import {
   readNotifications,
   registerNotifications,
@@ -414,7 +415,7 @@ export async function createApp(
       (token &&
         (
           await db.query(
-            "SELECT u.id,u.name,u.username,u.role FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.id=? AND s.expires>? AND u.active=1",
+            "SELECT u.id,u.name,u.username,u.role,COALESCE(ip.manage_inventory,0) AS manage_inventory FROM users u JOIN sessions s ON s.user_id=u.id LEFT JOIN user_permissions ip ON ip.user_id=u.id WHERE s.id=? AND s.expires>? AND u.active=1",
             [hash(token), now()],
           )
         )[0]);
@@ -422,14 +423,14 @@ export async function createApp(
       return res
         .status(401)
         .json({ error: { message: "Please sign in to continue." } });
-    req.user = user;
+    req.user = inventoryUser(user);
     next();
   });
   const owner = (req, res, next) =>
     req.user.role === "OWNER"
       ? next()
       : res.status(403).json({ error: { message: "Owner access required." } });
-  registerProducts(app, db, { owner, audit });
+  registerProducts(app, db, { owner, audit, requireInventory });
   registerNotifications(app, db);
   registerPayments(app, db, { owner, audit });
   registerWorkspaceFeatures(app, db, {
@@ -512,7 +513,7 @@ export async function createApp(
       ]),
       owner
         ? db.query(
-            "SELECT u.id,u.name,u.username,u.role,u.active,p.email,p.phone,r.created AS pending,d.status AS requestStatus FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN member_requests r ON r.user_id=u.id LEFT JOIN membership_decisions d ON d.user_id=u.id",
+            "SELECT u.id,u.name,u.username,u.role,u.active,p.email,p.phone,r.created AS pending,d.status AS requestStatus,COALESCE(ip.manage_inventory,0) AS manage_inventory FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN member_requests r ON r.user_id=u.id LEFT JOIN membership_decisions d ON d.user_id=u.id LEFT JOIN user_permissions ip ON ip.user_id=u.id",
           )
         : [],
       owner
@@ -539,18 +540,23 @@ export async function createApp(
       customers,
       shift: shifts[0] || null,
       holds: holds.map((h) => ({ ...h, lines: JSON.parse(h.lines) })),
-      team,
+      team: team.map(inventoryUser),
       audit: auditRows,
       demo,
       shopCode,
     });
   });
-  app.get("/api/v1/products/archived", owner, async (req, res) =>
-    res.json(
-      await db.query("SELECT * FROM products WHERE archived=1 ORDER BY name"),
-    ),
+  app.get("/api/v1/permissions", (req, res) =>
+    res.json({ canManageInventory: req.user.canManageInventory }),
   );
-  app.post("/api/v1/products", async (req, res) => {
+  app.get("/api/v1/products/archived", requireInventory, async (req, res) => {
+    const products = await db.query(
+      "SELECT * FROM products WHERE archived=1 ORDER BY name",
+    );
+    if (req.user.role !== "OWNER") products.forEach((p) => delete p.cost);
+    res.json(products);
+  });
+  app.post("/api/v1/products", requireInventory, async (req, res) => {
     const p = productSchema
       .extend({ sku: z.string().trim().max(100).default("") })
       .parse(req.body);
@@ -596,7 +602,7 @@ export async function createApp(
     });
     res.status(201).json({ id });
   });
-  app.put("/api/v1/products/:id", async (req, res) => {
+  app.put("/api/v1/products/:id", requireInventory, async (req, res) => {
     const p = productSchema.omit({ stock: true }).parse(req.body);
     await db.transaction(async (tx) => {
       const before = (
@@ -657,7 +663,7 @@ export async function createApp(
     });
     res.json({ ok: true });
   });
-  app.patch("/api/v1/products/:id", owner, async (req, res) => {
+  app.patch("/api/v1/products/:id", requireInventory, async (req, res) => {
     const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
     await db.transaction(async (tx) => {
       if (!archived) {
@@ -692,52 +698,56 @@ export async function createApp(
     });
     res.json({ ok: true });
   });
-  app.get("/api/v1/inventory/:id/movements", async (req, res) => {
-    if (
-      !(await db.query("SELECT id FROM products WHERE id=?", [req.params.id]))
-        .length
-    )
-      fail("Product not found.", 404);
-    // Preserve the original array response for existing clients.
-    if (req.query.pageSize === undefined) {
-      return res.json(
-        await db.query(
-          "SELECT * FROM movements WHERE product_id=? ORDER BY created DESC,id DESC LIMIT 100",
-          [req.params.id],
-        ),
+  app.get(
+    "/api/v1/inventory/:id/movements",
+    requireInventory,
+    async (req, res) => {
+      if (
+        !(await db.query("SELECT id FROM products WHERE id=?", [req.params.id]))
+          .length
+      )
+        fail("Product not found.", 404);
+      // Preserve the original array response for existing clients.
+      if (req.query.pageSize === undefined) {
+        return res.json(
+          await db.query(
+            "SELECT * FROM movements WHERE product_id=? ORDER BY created DESC,id DESC LIMIT 100",
+            [req.params.id],
+          ),
+        );
+      }
+      const paging = z
+        .object({
+          pageSize: z.coerce.number().int().min(1).max(100),
+          direction: z.enum(["additions"]).optional(),
+          before: z.string().datetime().optional(),
+          beforeId: z.string().min(1).max(100).optional(),
+        })
+        .refine((p) => !!p.before === !!p.beforeId)
+        .parse(req.query);
+      const values = [req.params.id];
+      let cursor = "";
+      if (paging.before) {
+        cursor = " AND (created<? OR (created=? AND id<?))";
+        values.push(paging.before, paging.before, paging.beforeId);
+      }
+      values.push(paging.pageSize + 1);
+      const rows = await db.query(
+        `SELECT * FROM movements WHERE product_id=?${paging.direction === "additions" ? " AND delta>0" : ""}${cursor} ORDER BY created DESC,id DESC LIMIT ?`,
+        values,
       );
-    }
-    const paging = z
-      .object({
-        pageSize: z.coerce.number().int().min(1).max(100),
-        direction: z.enum(["additions"]).optional(),
-        before: z.string().datetime().optional(),
-        beforeId: z.string().min(1).max(100).optional(),
-      })
-      .refine((p) => !!p.before === !!p.beforeId)
-      .parse(req.query);
-    const values = [req.params.id];
-    let cursor = "";
-    if (paging.before) {
-      cursor = " AND (created<? OR (created=? AND id<?))";
-      values.push(paging.before, paging.before, paging.beforeId);
-    }
-    values.push(paging.pageSize + 1);
-    const rows = await db.query(
-      `SELECT * FROM movements WHERE product_id=?${paging.direction === "additions" ? " AND delta>0" : ""}${cursor} ORDER BY created DESC,id DESC LIMIT ?`,
-      values,
-    );
-    const items = rows.slice(0, paging.pageSize);
-    const last = items.at(-1);
-    res.json({
-      items,
-      next:
-        rows.length > paging.pageSize
-          ? { before: last.created, beforeId: last.id }
-          : null,
-    });
-  });
-  app.post("/api/v1/inventory/:id", async (req, res) => {
+      const items = rows.slice(0, paging.pageSize);
+      const last = items.at(-1);
+      res.json({
+        items,
+        next:
+          rows.length > paging.pageSize
+            ? { before: last.created, beforeId: last.id }
+            : null,
+      });
+    },
+  );
+  app.post("/api/v1/inventory/:id", requireInventory, async (req, res) => {
     const d = z
       .object({
         delta: z
@@ -1148,6 +1158,42 @@ export async function createApp(
       await audit(tx, req.user, "Cashier added", id);
     });
     res.status(201).json({ ok: true });
+  });
+  app.patch("/api/v1/team/:id/permissions", owner, async (req, res) => {
+    const { canManageInventory } = z
+      .object({ canManageInventory: z.boolean() })
+      .strict()
+      .parse(req.body);
+    await db.transaction(async (tx) => {
+      // Lock the member before reading the prior value so concurrent changes audit accurately.
+      const target = (
+        await tx.query(
+          "UPDATE users SET active=active WHERE id=? AND role='CASHIER' RETURNING id",
+          [req.params.id],
+        )
+      )[0];
+      if (!target) fail("Cashier not found in this shop.", 404);
+      const before =
+        Number(
+          (
+            await tx.query(
+              "SELECT manage_inventory FROM user_permissions WHERE user_id=?",
+              [target.id],
+            )
+          )[0]?.manage_inventory || 0,
+        ) === 1;
+      if (before === canManageInventory) return;
+      await tx.query(
+        "INSERT INTO user_permissions (user_id,manage_inventory) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET manage_inventory=excluded.manage_inventory",
+        [target.id, canManageInventory ? 1 : 0],
+      );
+      await audit(tx, req.user, "Cashier inventory access changed", target.id, {
+        actorId: req.user.id,
+        before: { canManageInventory: before },
+        after: { canManageInventory },
+      });
+    });
+    res.json({ canManageInventory });
   });
   app.patch("/api/v1/team/:id", owner, async (req, res) => {
     const d = z

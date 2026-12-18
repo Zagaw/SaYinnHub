@@ -33,6 +33,7 @@ export function POS({
   modal,
   receipt,
   owner,
+  canManageInventory,
   go,
 }) {
   const [q, Q] = useState(""),
@@ -262,10 +263,14 @@ export function POS({
             >
               {data.products.length
                 ? tr("Try another name or SKU.")
-                : tr(
-                    "Create your products and opening stock before making a sale.",
-                  )}
-              {!data.products.length && (
+                : canManageInventory
+                  ? tr(
+                      "Create your products and opening stock before making a sale.",
+                    )
+                  : tr(
+                      "Ask your shop owner to add products before making a sale.",
+                    )}
+              {!data.products.length && canManageInventory && (
                 <div className="empty-action">
                   <Button kind="primary" onClick={() => go("Products")}>
                     {tr("Go to products")}

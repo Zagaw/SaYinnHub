@@ -19,7 +19,7 @@ import { Button, Empty } from "../components/ui";
 const sections = [
   ["start", "Getting started", "Point of sale", false, Compass],
   ["shops", "Managing shops", "Overview", true, Store],
-  ["categories", "Categories", "Categories", true, Tags],
+  ["categories", "Categories", "Categories", false, Tags],
   ["products", "Products and variants", "Products", false, Package],
   ["stock", "Stock and prices", "Inventory", false, Boxes],
   ["cart", "Colors, sizes and cart", "Point of sale", false, Palette],
@@ -28,14 +28,25 @@ const sections = [
   ["settings", "Shop branding and payments", "Settings", true, Settings],
   ["roles", "Roles and permissions", "Team", true, Users],
 ];
-export function UserGuide({ owner = true, go, publicView = false }) {
+export function UserGuide({
+  owner = true,
+  canManageInventory = false,
+  go,
+  publicView = false,
+}) {
   const [query, setQuery] = useState("");
   const [audience, setAudience] = useState("owner");
   const [selected, setSelected] = useState("start");
   const [step, setStep] = useState(0);
   const isOwner = publicView ? audience === "owner" : owner;
   const topics = sections
-    .filter((s) => isOwner || !s[3])
+    .filter(
+      (s) =>
+        (isOwner || !s[3]) &&
+        (isOwner ||
+          (!publicView && canManageInventory) ||
+          !["categories", "products", "stock"].includes(s[0])),
+    )
     .map(([id, title, page, restricted, Icon]) => ({
       id,
       title: tr(title),

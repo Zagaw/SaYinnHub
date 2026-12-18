@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import pg from "pg";
+import { inventoryPermissionTable } from "./permissions.js";
 import {
   acquirePostgres,
   inSchema,
@@ -94,6 +95,7 @@ export async function database(
     const statements = [
       "CREATE TABLE IF NOT EXISTS membership_decisions (user_id TEXT PRIMARY KEY, status TEXT NOT NULL, actor TEXT NOT NULL, decided TEXT NOT NULL, requested TEXT NOT NULL)",
       "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT UNIQUE NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('OWNER','CASHIER')), active INTEGER NOT NULL DEFAULT 1)",
+      inventoryPermissionTable,
       "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires TEXT NOT NULL)",
       "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
       "CREATE TABLE IF NOT EXISTS products (id TEXT PRIMARY KEY, name TEXT NOT NULL, variant TEXT NOT NULL, sku TEXT UNIQUE NOT NULL, category TEXT NOT NULL, price INTEGER NOT NULL CHECK(price>=0), cost INTEGER NOT NULL CHECK(cost>=0), stock INTEGER NOT NULL CHECK(stock>=0), threshold INTEGER NOT NULL DEFAULT 5, image TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)",

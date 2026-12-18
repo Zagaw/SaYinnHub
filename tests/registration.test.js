@@ -533,3 +533,69 @@ test("random shop code collisions retry without changing the existing shop", asy
     status: 503,
   });
 });
+
+test("inventory access is specific to each shop and updates active account sessions", async () => {
+  await register("permission-home").expect(201);
+  await register("permission-a").expect(201);
+  await register("permission-b").expect(201);
+  const member = await login("permission-home"),
+    a = await login("permission-a"),
+    b = await login("permission-b");
+  const ids = [];
+  for (const [code, owner] of [
+    ["permission-a", a],
+    ["permission-b", b],
+  ]) {
+    await member
+      .post("/api/v1/account/shops/join")
+      .send({ shopCode: codes[code], canManageInventory: true })
+      .expect(201);
+    const user = (await workspace(owner)).team.find((u) => u.pending);
+    assert.equal(user.canManageInventory, false);
+    ids.push(user.id);
+    await owner
+      .patch("/api/v1/team/" + user.id)
+      .send({ active: true })
+      .expect(200);
+  }
+  await a
+    .patch("/api/v1/team/" + ids[0] + "/permissions")
+    .send({ canManageInventory: true })
+    .expect(200);
+  await a
+    .patch("/api/v1/team/" + ids[1] + "/permissions")
+    .send({ canManageInventory: true })
+    .expect(404);
+  await member
+    .post("/api/v1/account/shops/switch")
+    .send({ shopCode: codes["permission-a"] })
+    .expect(200);
+  assert.equal((await workspace(member)).user.canManageInventory, true);
+  await member.get("/api/v1/products/archived").expect(200);
+  await member
+    .post("/api/v1/account/shops/switch")
+    .send({ shopCode: codes["permission-b"] })
+    .expect(200);
+  assert.equal((await workspace(member)).user.canManageInventory, false);
+  await member.get("/api/v1/products/archived").expect(403);
+  await member
+    .post("/api/v1/account/shops/switch")
+    .send({ shopCode: codes["permission-a"] })
+    .expect(200);
+  await a
+    .patch("/api/v1/team/" + ids[0] + "/permissions")
+    .send({ canManageInventory: false })
+    .expect(200);
+  assert.equal(
+    (await member.get("/api/v1/permissions").expect(200)).body
+      .canManageInventory,
+    false,
+  );
+  await member.get("/api/v1/products/archived").expect(403);
+  await member.get("/api/v1/workspace").expect(200);
+  await member
+    .post("/api/v1/account/shops/switch")
+    .send({ shopCode: codes["permission-home"] })
+    .expect(200);
+  assert.equal((await workspace(member)).user.canManageInventory, true);
+});

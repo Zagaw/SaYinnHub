@@ -320,3 +320,96 @@ test(
     }
   },
 );
+
+test(
+  "PostgreSQL adds default-deny inventory permissions without changing existing shop records and persists grants",
+  { timeout: 120000 },
+  async () => {
+    const name = schema();
+    const lease = acquirePostgres(url);
+    let db;
+    try {
+      db = await database(url, ":memory:", name);
+      await createApp(db, { demo: true });
+      const users = await db.query("SELECT * FROM users ORDER BY id");
+      const products = await db.query("SELECT * FROM products ORDER BY id");
+      const sales = await db.query("SELECT * FROM sales ORDER BY id");
+      // Simulate a shop created before this feature.
+      await db.query("DROP TABLE user_permissions");
+      await db.close();
+      db = undefined;
+      db = await database(url, ":memory:", name);
+      let app = await createApp(db, { demo: true });
+      assert.deepEqual(
+        await db.query("SELECT * FROM users ORDER BY id"),
+        users,
+      );
+      assert.deepEqual(
+        await db.query("SELECT * FROM products ORDER BY id"),
+        products,
+      );
+      assert.deepEqual(
+        await db.query("SELECT * FROM sales ORDER BY id"),
+        sales,
+      );
+      let owner = request.agent(app),
+        cashier = request.agent(app);
+      await owner
+        .post("/api/v1/auth/login")
+        .send({ username: "owner", password: "Owner123!" })
+        .expect(200);
+      await cashier
+        .post("/api/v1/auth/login")
+        .send({ username: "cashier", password: "Cashier123!" })
+        .expect(200);
+      const member = (await cashier.get("/api/v1/workspace").expect(200)).body
+        .user;
+      assert.equal(member.canManageInventory, false);
+      await cashier.get("/api/v1/products/archived").expect(403);
+      await owner
+        .patch("/api/v1/team/" + member.id + "/permissions")
+        .send({ canManageInventory: true })
+        .expect(200);
+      await cashier.get("/api/v1/products/archived").expect(200);
+      await db.close();
+      db = undefined;
+      db = await database(url, ":memory:", name);
+      app = await createApp(db, { demo: true });
+      owner = request.agent(app);
+      cashier = request.agent(app);
+      await owner
+        .post("/api/v1/auth/login")
+        .send({ username: "owner", password: "Owner123!" })
+        .expect(200);
+      await cashier
+        .post("/api/v1/auth/login")
+        .send({ username: "cashier", password: "Cashier123!" })
+        .expect(200);
+      assert.equal(
+        (await cashier.get("/api/v1/permissions").expect(200)).body
+          .canManageInventory,
+        true,
+      );
+      await owner
+        .patch("/api/v1/team/" + member.id + "/permissions")
+        .send({ canManageInventory: false })
+        .expect(200);
+      await cashier
+        .post("/api/v1/inventory/" + products[0].id)
+        .send({ delta: 1, reason: "Denied" })
+        .expect(403);
+      await cashier.get("/api/v1/workspace").expect(200);
+    } finally {
+      await db?.close();
+      const existing = await lease.pool.query(
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name=$1",
+        [name],
+      );
+      await cleanup(
+        lease.pool,
+        existing.rows.map((r) => r.schema_name),
+      );
+      await lease.close();
+    }
+  },
+);

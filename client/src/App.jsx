@@ -1,3 +1,5 @@
+import { canAccessPage, workspacePage } from "./permissions";
+import { Team } from "./features/Team";
 import { ShopAbout } from "./features/ShopAbout";
 import { Notifications } from "./features/Notifications";
 import { usePreference } from "./components/DisplayControls";
@@ -183,7 +185,8 @@ export default function App() {
         break;
       }
     }
-    const next = previous || "Overview";
+    const next =
+      previous || (data.user.role === "OWNER" ? "Overview" : "Point of sale");
     currentRoute.current = next;
     P(next);
     history.replaceState(null, "", "#" + encodeURIComponent(next));
@@ -226,6 +229,34 @@ export default function App() {
       .finally(() => setBooting(false));
     return () => clearTimeout(toastTimer.current);
   }, []);
+  useEffect(() => {
+    if (!data || data.user.role === "OWNER") return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const access = await api("/permissions");
+        if (cancelled) return;
+        D((current) =>
+          current?.shopCode === data.shopCode
+            ? { ...current, user: { ...current.user, ...access } }
+            : current,
+        );
+        if (data.user.canManageInventory && !access.canManageInventory) {
+          M(null);
+          notify("Inventory access was removed. You can continue selling.");
+        }
+      } catch {
+        /* The next normal request handles connection/session errors. */
+      }
+    };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("sayinn:inventory-access-denied", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("sayinn:inventory-access-denied", refresh);
+    };
+  }, [data?.shopCode, data?.user.role, data?.user.canManageInventory]);
   useEffect(() => {
     const handler = () =>
       rememberRoute(decodeURIComponent(location.hash.slice(1)) || "Overview");
@@ -273,9 +304,10 @@ export default function App() {
                 ...current.categories,
                 { name: result.name, fields: result.fields },
               ].sort((a, b) => a.name.localeCompare(b.name)),
-              audit: result.audit
-                ? [result.audit, ...current.audit].slice(0, 100)
-                : current.audit,
+              audit:
+                current.user.role === "OWNER" && result.audit
+                  ? [result.audit, ...current.audit].slice(0, 100)
+                  : current.audit,
             },
       );
     } else await load();
@@ -372,28 +404,21 @@ export default function App() {
       <Landing go={go} />
     );
   const owner = data.user.role === "OWNER",
+    canManageInventory = data.user.canManageInventory === true,
     low = data.products.filter((p) => p.stock <= p.threshold),
-    allowed = owner
-      ? navigation
-      : navigation.filter(([p]) =>
-          [
-            "Point of sale",
-            "Sales",
-            "Products",
-            "Inventory",
-            "User Guide",
-          ].includes(p),
-        );
-  const active =
-    ["Profile", "Customers", "Sales", "Inventory"].includes(page) ||
-    allowed.some(([p]) => p === page)
-      ? page === "Inventory"
-        ? "Products"
-        : page
-      : owner
-        ? "Overview"
-        : "Point of sale";
-  const props = { data, go, search, notify, act, modal: M, owner, receipt: R };
+    allowed = navigation.filter(([p]) => canAccessPage(p, data.user));
+  const active = workspacePage(page, data.user);
+  const props = {
+    data,
+    go,
+    search,
+    notify,
+    act,
+    modal: M,
+    owner,
+    canManageInventory,
+    receipt: R,
+  };
   return (
     <div
       className={`app-shell ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`}
@@ -768,7 +793,7 @@ export default function App() {
           {active === "Products" && (
             <Catalog {...props} initialCategory={catalogCategory} />
           )}
-          {active === "Categories" && owner && (
+          {active === "Categories" && canManageInventory && (
             <section className="categories-page">
               <CategoryFields
                 {...props}
@@ -780,115 +805,17 @@ export default function App() {
               />
             </section>
           )}
-          {active === "User Guide" && <UserGuide owner={owner} go={go} />}
+          {active === "User Guide" && (
+            <UserGuide
+              owner={owner}
+              canManageInventory={canManageInventory}
+              go={go}
+            />
+          )}
 
           {active === "Customers" && <Customers {...props} />}
           {active === "Reports" && <Reports {...props} />}
-          {active === "Team" && (
-            <section className="panel table-panel">
-              <div className="panel-heading">
-                <h2>
-                  {tr("Your people ")}
-                  <span className="count">{data.team.length}</span>
-                </h2>
-                <span className="muted">
-                  {tr("Shop code: ")}
-                  <strong>{data.shopCode || tr("main")}</strong>
-                  {tr(" · Review member requests before approving access.")}
-                </span>
-              </div>
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{tr("Team member")}</th>
-                      <th>{tr("Username")}</th>
-                      <th>{tr("Role")}</th>
-                      <th>{tr("Status")}</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.team.map((u) => (
-                      <tr key={u.id}>
-                        <td>
-                          <div className="person">
-                            <span className="avatar">{u.name[0]}</span>
-                            <strong>{u.name}</strong>
-                          </div>
-                        </td>
-                        <td>
-                          {u.username}
-                          {u.pending && (
-                            <>
-                              <small>{u.email}</small>
-                              <small>{u.phone}</small>
-                            </>
-                          )}
-                        </td>
-                        <td>
-                          {u.role === "OWNER" ? tr("Owner") : tr("Cashier")}
-                        </td>
-                        <td>
-                          <Badge tone={u.active ? "green" : "neutral"}>
-                            {u.pending
-                              ? tr("Pending approval")
-                              : u.active
-                                ? tr("Active")
-                                : u.requestStatus === "rejected"
-                                  ? tr("Rejected")
-                                  : tr("Disabled")}
-                          </Badge>
-                        </td>
-                        <td>
-                          {u.pending && (
-                            <Button
-                              onClick={async () => {
-                                try {
-                                  await act(
-                                    "/team/" + u.id,
-                                    { active: false, decision: "rejected" },
-                                    "PATCH",
-                                  );
-                                  notify("Membership request rejected.");
-                                } catch (e) {
-                                  notify(e.message);
-                                }
-                              }}
-                            >
-                              {tr("Reject request")}
-                            </Button>
-                          )}
-                          {u.role === "CASHIER" && (
-                            <Button
-                              onClick={async () => {
-                                try {
-                                  await act(
-                                    "/team/" + u.id,
-                                    { active: !u.active },
-                                    "PATCH",
-                                  );
-                                  notify("Account access updated.");
-                                } catch (e) {
-                                  notify(e.message);
-                                }
-                              }}
-                            >
-                              {u.pending
-                                ? tr("Approve member")
-                                : u.active
-                                  ? tr("Disable")
-                                  : tr("Enable")}
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
+          {active === "Team" && <Team {...props} />}
           {active === "Activity" && (
             <section className="panel">
               <div className="panel-heading">
@@ -995,6 +922,11 @@ export default function App() {
           )}
           {modal === "team" && (
             <form onSubmit={(e) => formAction(e, "/team")}>
+              <p className="modal-copy">
+                {tr(
+                  "New cashiers start with selling only. You can grant inventory access from Team after creating the account.",
+                )}
+              </p>
               <Field label={tr("Cashier name")} name="name" required />
               <Field
                 label={tr("Username")}
@@ -1080,7 +1012,7 @@ export default function App() {
               act={act}
               openInventory={() => {
                 M(null);
-                go("Inventory");
+                go(canManageInventory ? "Inventory" : "Point of sale");
               }}
             />
           )}

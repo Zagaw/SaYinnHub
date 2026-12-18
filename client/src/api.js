@@ -29,13 +29,16 @@ export async function api(path, body, method = body ? "POST" : "GET") {
   } catch {
     throw new Error("The server is unavailable. Please try again.");
   }
-  if (!response.ok)
+  if (!response.ok) {
+    if (data.error?.code === "INVENTORY_ACCESS_REQUIRED")
+      window.dispatchEvent(new Event("sayinn:inventory-access-denied"));
     throw Object.assign(
       new Error(
         data.error?.message || "Something went wrong. Please try again.",
       ),
-      { status: response.status },
+      { status: response.status, code: data.error?.code },
     );
+  }
   return data;
 }
 export const number = (n) =>

@@ -28,6 +28,7 @@ export function Catalog({
   act,
   notify,
   owner,
+  canManageInventory,
   initialCategory = "All products",
 }) {
   const [q, Q] = useState(""),
@@ -53,7 +54,7 @@ export function Catalog({
             notify={notify}
             close={close}
           />
-          {owner && (
+          {canManageInventory && (
             <Button
               onClick={async () => {
                 try {
@@ -167,7 +168,7 @@ export function Catalog({
         <Button aria-pressed={lowOnly} onClick={() => setLowOnly(!lowOnly)}>
           {tr(lowOnly ? "All stock" : "Low stock")}
         </Button>
-        {owner && (
+        {canManageInventory && (
           <Button icon={History} onClick={archived}>
             {tr("Archived")}
           </Button>

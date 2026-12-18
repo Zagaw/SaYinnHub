@@ -146,7 +146,12 @@ test("category rename preserves variants and blocks deletion of occupied categor
   await owner.post("/api/v1/categories").send({ name: "Empty" }).expect(201);
   await owner.delete("/api/v1/categories/Empty").expect(200);
 });
-test("cashiers can add and edit variants but cannot administer forms or costs", async () => {
+test("granted cashiers can add and edit variants but cannot administer forms or costs", async () => {
+  const id = (await cashier.get("/api/v1/workspace").expect(200)).body.user.id;
+  await owner
+    .patch("/api/v1/team/" + id + "/permissions")
+    .send({ canManageInventory: true })
+    .expect(200);
   const { templateId, ids } = (await create()).body;
   await cashier
     .put("/api/v1/product-templates/" + templateId)
@@ -176,6 +181,24 @@ test("cashiers can add and edit variants but cannot administer forms or costs", 
   assert.equal(
     (await state()).products.find((p) => p.id === ids[1]).price,
     120,
+  );
+  await cashier
+    .put("/api/v1/product-templates/" + templateId)
+    .send({ name: "Cashier renamed hoodie", category: "Clothes" })
+    .expect(200);
+  const renamed = await state();
+  assert.ok(
+    renamed.products
+      .filter((p) => p.templateId === templateId)
+      .every((p) => p.name === "Cashier renamed hoodie"),
+  );
+  assert.deepEqual(
+    renamed.productTemplates.find((t) => t.id === templateId).fields,
+    fields.map((f) => ({
+      ...f,
+      required: f.required ?? false,
+      options: f.options ?? [],
+    })),
   );
 });
 test("multi-variant checkout deducts correct stock and receipts preserve option and price snapshots", async () => {

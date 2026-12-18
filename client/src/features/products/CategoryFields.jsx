@@ -18,6 +18,8 @@ export function CategoryFields({
     [editorOpen, setEditorOpen] = useState(false),
     [confirm, C] = useState("");
   const input = useRef(null);
+  const canManageInventory =
+    data.user.role === "OWNER" || data.user.canManageInventory === true;
   useEffect(() => S(data.categories), [data.categories]);
   useEffect(() => {
     if (editorOpen) input.current?.focus();
@@ -73,8 +75,24 @@ export function CategoryFields({
             "Select a category to view its products. Custom forms are configured on each product.",
           )}
         </p>
-        {actionContainer ? (
-          createPortal(
+        {canManageInventory &&
+          (actionContainer ? (
+            createPortal(
+              <Button
+                kind="primary"
+                icon={Plus}
+                onClick={() => {
+                  D("");
+                  N("");
+                  E("");
+                  setEditorOpen(true);
+                }}
+              >
+                {tr("Add category")}
+              </Button>,
+              actionContainer,
+            )
+          ) : (
             <Button
               kind="primary"
               icon={Plus}
@@ -86,23 +104,8 @@ export function CategoryFields({
               }}
             >
               {tr("Add category")}
-            </Button>,
-            actionContainer,
-          )
-        ) : (
-          <Button
-            kind="primary"
-            icon={Plus}
-            onClick={() => {
-              D("");
-              N("");
-              E("");
-              setEditorOpen(true);
-            }}
-          >
-            {tr("Add category")}
-          </Button>
-        )}
+            </Button>
+          ))}
       </div>
       <div className="category-card-grid">
         {items.map((c, index) => {
@@ -120,33 +123,35 @@ export function CategoryFields({
               <span className="category-card-icon">
                 <Tags size={24} />
               </span>
-              <div className="category-card-actions">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={busy}
-                  aria-label={tr("Rename {{name}}", { name: c.name })}
-                  title={tr("Rename category")}
-                  onClick={() => {
-                    D(c.name);
-                    N(c.name);
-                    E("");
-                    setEditorOpen(true);
-                  }}
-                >
-                  <Pencil size={17} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn category-delete"
-                  disabled={busy}
-                  aria-label={tr("Remove {{name}}", { name: c.name })}
-                  title={tr("Remove category")}
-                  onClick={() => C(c.name)}
-                >
-                  <Trash2 size={17} />
-                </button>
-              </div>
+              {canManageInventory && (
+                <div className="category-card-actions">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={busy}
+                    aria-label={tr("Rename {{name}}", { name: c.name })}
+                    title={tr("Rename category")}
+                    onClick={() => {
+                      D(c.name);
+                      N(c.name);
+                      E("");
+                      setEditorOpen(true);
+                    }}
+                  >
+                    <Pencil size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn category-delete"
+                    disabled={busy}
+                    aria-label={tr("Remove {{name}}", { name: c.name })}
+                    title={tr("Remove category")}
+                    onClick={() => C(c.name)}
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
+              )}
               <div className="category-card-summary">
                 <button
                   className="category-card-link"
@@ -180,7 +185,7 @@ export function CategoryFields({
           {tr("Add your first category to organize your products.")}
         </p>
       )}
-      {confirm && (
+      {canManageInventory && confirm && (
         <div className="info-callout" role="alert">
           <p>
             {tr("Remove category “")}
@@ -193,7 +198,7 @@ export function CategoryFields({
           <Button onClick={() => C("")}>{tr("Cancel")}</Button>
         </div>
       )}
-      {editorOpen && (
+      {canManageInventory && editorOpen && (
         <Modal
           title={editing ? "Rename category" : "Add category"}
           close={() => setEditorOpen(false)}

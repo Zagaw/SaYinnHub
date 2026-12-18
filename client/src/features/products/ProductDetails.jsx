@@ -23,16 +23,17 @@ export function ProductDetails({
     [busy, B] = useState(false),
     [archive, A] = useState(null);
   const owner = data.user.role === "OWNER";
+  const canManageInventory = data.user.canManageInventory === true;
   async function save(e) {
     e.preventDefault();
     B(true);
     try {
       await act(
         "/product-templates/" + t.id,
-        { fields, name, category },
+        { ...(owner ? { fields } : {}), name, category },
         "PUT",
       );
-      notify("Product form saved.");
+      notify(owner ? "Product form saved." : "Product saved.");
       close();
     } catch (e) {
       E(e.message);
@@ -119,7 +120,7 @@ export function ProductDetails({
                   >
                     {tr("Stock")}
                   </Button>
-                  {owner && (
+                  {canManageInventory && (
                     <Button onClick={() => A(v)}>{tr("Remove")}</Button>
                   )}
                 </td>
@@ -178,7 +179,7 @@ export function ProductDetails({
       >
         {tr("+ Add More Variants")}
       </Button>
-      {owner && (
+      {canManageInventory && (
         <form onSubmit={save}>
           <Field
             label={tr("Product name")}
@@ -194,9 +195,9 @@ export function ProductDetails({
               ))}
             </select>
           </Field>
-          <TemplateFields fields={fields} setFields={F} />
+          {owner && <TemplateFields fields={fields} setFields={F} />}
           <Button kind="primary" disabled={busy}>
-            {tr("Save product form")}
+            {tr(owner ? "Save product form" : "Save product")}
           </Button>
         </form>
       )}

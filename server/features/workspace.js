@@ -3,6 +3,7 @@ import { z } from "zod";
 import sharp from "sharp";
 import { randomUUID } from "node:crypto";
 import { rateLimit } from "express-rate-limit";
+import { requireInventory } from "../permissions.js";
 
 const fail = (message, status = 400) => {
   throw Object.assign(new Error(message), { status });
@@ -162,6 +163,8 @@ export function registerWorkspaceFeatures(
         .parse(req.body);
       if (d.purpose === "shop" && req.user.role !== "OWNER")
         fail("Owner access required.", 403);
+      if (d.purpose === "product" && !req.user.canManageInventory)
+        return requireInventory(req, res);
       const match = d.data.match(
         /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/,
       );

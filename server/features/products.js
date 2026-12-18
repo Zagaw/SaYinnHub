@@ -134,8 +134,8 @@ export async function uniqueVariant(tx, templateId, variant, values, id = "") {
   )
     fail("This variant already exists. Edit its stock instead.", 409);
 }
-export function registerProducts(app, db, { owner, audit }) {
-  app.post("/api/v1/categories", owner, async (req, res) => {
+export function registerProducts(app, db, { owner, audit, requireInventory }) {
+  app.post("/api/v1/categories", requireInventory, async (req, res) => {
     const category = name.parse(req.body.name);
     const event = await db.transaction(async (tx) => {
       await tx.query("INSERT INTO category_fields VALUES (?,?)", [
@@ -146,7 +146,7 @@ export function registerProducts(app, db, { owner, audit }) {
     });
     res.status(201).json({ name: category, fields: [], audit: event });
   });
-  app.put("/api/v1/categories/:name", owner, async (req, res) => {
+  app.put("/api/v1/categories/:name", requireInventory, async (req, res) => {
     const category = name.parse(req.body.name),
       old = req.params.name;
     await db.transaction(async (tx) => {
@@ -176,7 +176,7 @@ export function registerProducts(app, db, { owner, audit }) {
     });
     res.json({ ok: true });
   });
-  app.delete("/api/v1/categories/:name", owner, async (req, res) => {
+  app.delete("/api/v1/categories/:name", requireInventory, async (req, res) => {
     await db.transaction(async (tx) => {
       if (
         (
@@ -199,160 +199,178 @@ export function registerProducts(app, db, { owner, audit }) {
     });
     res.json({ ok: true });
   });
-  app.put("/api/v1/product-templates/:id", owner, async (req, res) => {
-    const d = z
-      .object({ name, category: name, fields: fieldDefinitions })
-      .parse(req.body);
-    await db.transaction(async (tx) => {
-      if (
-        !(
-          await tx.query("SELECT name FROM category_fields WHERE name=?", [
-            d.category,
-          ])
-        ).length
-      )
-        fail("Select an existing category.");
-      const before = (
-        await tx.query("SELECT * FROM product_templates WHERE id=?", [
-          req.params.id,
-        ])
-      )[0];
-      if (!before) fail("Product not found.", 404);
-      await tx.query(
-        "UPDATE product_templates SET name=?,category=?,fields=? WHERE id=?",
-        [d.name, d.category, JSON.stringify(d.fields), req.params.id],
-      );
-      await tx.query(
-        "UPDATE product_fields SET category=? WHERE category=? AND product_id IN (SELECT product_id FROM product_links WHERE template_id=?)",
-        [d.category, before.category, req.params.id],
-      );
-      await tx.query(
-        "UPDATE products SET name=?,category=? WHERE id IN (SELECT product_id FROM product_links WHERE template_id=?)",
-        [d.name, d.category, req.params.id],
-      );
-      await audit(tx, req.user, "Product form updated", req.params.id, {
-        before,
-        after: d,
-      });
-    });
-    res.json({ ok: true });
-  });
-  app.post("/api/v1/product-templates/variants", async (req, res) => {
-    const d = z
-      .object({
-        templateId: z.string().optional(),
-        name,
-        category: name,
-        fields: fieldDefinitions.optional(),
-        variants: z
-          .array(
-            z.object({
-              variant: z.string().trim().max(100).default(""),
-              sku: z.string().trim().max(100).default(""),
-              stock: amount,
-              price: amount,
-              cost: amount.optional(),
-              threshold: amount.default(5),
-              image: imageReference.default("serum.webp"),
-              customFields: z
-                .record(
-                  z.string(),
-                  z.union([
-                    z.string().max(1000),
-                    z.number().finite(),
-                    z.boolean(),
-                  ]),
-                )
-                .default({}),
-            }),
-          )
-          .min(1)
-          .max(50),
-      })
-      .parse(req.body);
-    if (
-      req.user.role !== "OWNER" &&
-      (d.fields !== undefined || d.variants.some((v) => v.cost !== undefined))
-    )
-      fail("Only owners can configure forms and cost prices.", 403);
-    const result = await db.transaction(async (tx) => {
-      if (
-        !(
-          await tx.query("SELECT name FROM category_fields WHERE name=?", [
-            d.category,
-          ])
-        ).length
-      )
-        fail("Select an existing category.");
-      let t;
-      if (d.templateId) {
-        t = (
+  app.put(
+    "/api/v1/product-templates/:id",
+    requireInventory,
+    async (req, res) => {
+      const d = z
+        .object({ name, category: name, fields: fieldDefinitions.optional() })
+        .parse(req.body);
+      if (req.user.role !== "OWNER" && d.fields !== undefined)
+        fail("Only owners can configure product forms.", 403);
+      await db.transaction(async (tx) => {
+        if (
+          !(
+            await tx.query("SELECT name FROM category_fields WHERE name=?", [
+              d.category,
+            ])
+          ).length
+        )
+          fail("Select an existing category.");
+        const before = (
           await tx.query("SELECT * FROM product_templates WHERE id=?", [
-            d.templateId,
+            req.params.id,
           ])
         )[0];
-        if (!t || t.category !== d.category || t.name !== d.name)
-          fail("Select a valid product in this category.");
-        if (d.fields) {
-          await tx.query("UPDATE product_templates SET fields=? WHERE id=?", [
-            JSON.stringify(d.fields),
+        if (!before) fail("Product not found.", 404);
+        await tx.query(
+          "UPDATE product_templates SET name=?,category=?,fields=? WHERE id=?",
+          [
+            d.name,
+            d.category,
+            d.fields === undefined ? before.fields : JSON.stringify(d.fields),
+            req.params.id,
+          ],
+        );
+        await tx.query(
+          "UPDATE product_fields SET category=? WHERE category=? AND product_id IN (SELECT product_id FROM product_links WHERE template_id=?)",
+          [d.category, before.category, req.params.id],
+        );
+        await tx.query(
+          "UPDATE products SET name=?,category=? WHERE id IN (SELECT product_id FROM product_links WHERE template_id=?)",
+          [d.name, d.category, req.params.id],
+        );
+        await audit(tx, req.user, "Product form updated", req.params.id, {
+          before,
+          after: d,
+        });
+      });
+      res.json({ ok: true });
+    },
+  );
+  app.post(
+    "/api/v1/product-templates/variants",
+    requireInventory,
+    async (req, res) => {
+      const d = z
+        .object({
+          templateId: z.string().optional(),
+          name,
+          category: name,
+          fields: fieldDefinitions.optional(),
+          variants: z
+            .array(
+              z.object({
+                variant: z.string().trim().max(100).default(""),
+                sku: z.string().trim().max(100).default(""),
+                stock: amount,
+                price: amount,
+                cost: amount.optional(),
+                threshold: amount.default(5),
+                image: imageReference.default("serum.webp"),
+                customFields: z
+                  .record(
+                    z.string(),
+                    z.union([
+                      z.string().max(1000),
+                      z.number().finite(),
+                      z.boolean(),
+                    ]),
+                  )
+                  .default({}),
+              }),
+            )
+            .min(1)
+            .max(50),
+        })
+        .parse(req.body);
+      if (
+        req.user.role !== "OWNER" &&
+        (d.fields !== undefined || d.variants.some((v) => v.cost !== undefined))
+      )
+        fail("Only owners can configure forms and cost prices.", 403);
+      const result = await db.transaction(async (tx) => {
+        if (
+          !(
+            await tx.query("SELECT name FROM category_fields WHERE name=?", [
+              d.category,
+            ])
+          ).length
+        )
+          fail("Select an existing category.");
+        let t;
+        if (d.templateId) {
+          t = (
+            await tx.query("SELECT * FROM product_templates WHERE id=?", [
+              d.templateId,
+            ])
+          )[0];
+          if (!t || t.category !== d.category || t.name !== d.name)
+            fail("Select a valid product in this category.");
+          if (d.fields) {
+            await tx.query("UPDATE product_templates SET fields=? WHERE id=?", [
+              JSON.stringify(d.fields),
+              t.id,
+            ]);
+          }
+        } else {
+          t = { id: randomUUID(), name: d.name, category: d.category };
+          await tx.query("INSERT INTO product_templates VALUES (?,?,?,?)", [
             t.id,
+            t.name,
+            t.category,
+            JSON.stringify(d.fields || []),
           ]);
         }
-      } else {
-        t = { id: randomUUID(), name: d.name, category: d.category };
-        await tx.query("INSERT INTO product_templates VALUES (?,?,?,?)", [
-          t.id,
-          t.name,
-          t.category,
-          JSON.stringify(d.fields || []),
-        ]);
-      }
-      const ids = [];
-      for (const p of d.variants) {
-        const id = randomUUID();
-        await checkImage(tx, p.image, "product", req.user);
-        for (const f of d.fields ||
-          JSON.parse(
-            (
-              await tx.query(
-                "SELECT fields FROM product_templates WHERE id=?",
-                [t.id],
-              )
-            )[0].fields,
-          ))
-          if (f.type === "image" && p.customFields[f.id])
-            await checkImage(tx, p.customFields[f.id], "product", req.user);
-        await uniqueVariant(tx, t.id, p.variant, p.customFields);
-        await tx.query("INSERT INTO products VALUES (?,?,?,?,?,?,?,?,?,?,0)", [
-          id,
-          t.name,
-          p.variant,
-          p.sku || (await generatedSku(tx)),
-          t.category,
-          p.price,
-          p.cost || 0,
-          p.stock,
-          p.threshold,
-          p.image,
-        ]);
-        await tx.query("INSERT INTO product_links VALUES (?,?)", [id, t.id]);
-        await saveFields(tx, id, t.category, p.customFields);
-        if (p.stock)
-          await tx.query("INSERT INTO movements VALUES (?,?,?,?,?)", [
-            randomUUID(),
-            id,
-            p.stock,
-            "Opening stock",
-            new Date().toISOString(),
-          ]);
-        await audit(tx, req.user, "Variant created", id, p);
-        ids.push(id);
-      }
-      return { templateId: t.id, ids };
-    });
-    res.status(201).json(result);
-  });
+        const ids = [];
+        for (const p of d.variants) {
+          const id = randomUUID();
+          await checkImage(tx, p.image, "product", req.user);
+          for (const f of d.fields ||
+            JSON.parse(
+              (
+                await tx.query(
+                  "SELECT fields FROM product_templates WHERE id=?",
+                  [t.id],
+                )
+              )[0].fields,
+            ))
+            if (f.type === "image" && p.customFields[f.id])
+              await checkImage(tx, p.customFields[f.id], "product", req.user);
+          await uniqueVariant(tx, t.id, p.variant, p.customFields);
+          await tx.query(
+            "INSERT INTO products VALUES (?,?,?,?,?,?,?,?,?,?,0)",
+            [
+              id,
+              t.name,
+              p.variant,
+              p.sku || (await generatedSku(tx)),
+              t.category,
+              p.price,
+              p.cost || 0,
+              p.stock,
+              p.threshold,
+              p.image,
+            ],
+          );
+          await tx.query("INSERT INTO product_links VALUES (?,?)", [id, t.id]);
+          await saveFields(tx, id, t.category, p.customFields);
+          if (p.stock)
+            await tx.query("INSERT INTO movements VALUES (?,?,?,?,?)", [
+              randomUUID(),
+              id,
+              p.stock,
+              "Opening stock",
+              new Date().toISOString(),
+            ]);
+          await audit(tx, req.user, "Variant created", id, p);
+          ids.push(id);
+        }
+        return { templateId: t.id, ids };
+      });
+      res.status(201).json(result);
+    },
+  );
 }
 
 export async function generatedSku(tx, random = randomBytes) {

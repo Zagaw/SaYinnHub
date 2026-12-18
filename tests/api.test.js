@@ -24,6 +24,13 @@ beforeEach(async () => {
 afterEach(async () => {
   await db.close();
 });
+const grantInventory = async () => {
+  const id = (await workspace(cashier)).user.id;
+  await owner
+    .patch("/api/v1/team/" + id + "/permissions")
+    .send({ canManageInventory: true })
+    .expect(200);
+};
 const open = (agent) =>
   agent.post("/api/v1/shifts/open").send({ opening: 50000 }).expect(200);
 const payload = (qty = 1) => ({
@@ -56,6 +63,7 @@ test("category creation returns committed category and audit data without a work
 });
 
 test("inventory exposes last update and pages through all movements without duplicates", async () => {
+  await grantInventory();
   const initial = (await workspace(owner)).products.find(
     (p) => p.id === product.id,
   );
@@ -115,6 +123,7 @@ test("inventory exposes last update and pages through all movements without dupl
 });
 
 test("stock adjustment refreshes latest timestamp and appears in history", async () => {
+  await grantInventory();
   await cashier
     .post(`/api/v1/inventory/${product.id}`)
     .send({ delta: 3, reason: "Supplier delivery test" })
@@ -137,6 +146,7 @@ test("stock adjustment refreshes latest timestamp and appears in history", async
 });
 
 test("inventory additions exclude reductions without deleting movement history", async () => {
+  await grantInventory();
   for (const [delta, created] of [
     [4, "2098-01-01T00:00:00.000Z"],
     [-2, "2099-01-01T00:00:00.000Z"],
@@ -597,7 +607,8 @@ const productInput = (p = product) => ({
   threshold: p.threshold,
   image: p.image,
 });
-test("cashiers can create and edit products and adjust inventory without administrative access", async () => {
+test("granted cashiers can manage products and stock without administrative access", async () => {
+  await grantInventory();
   const created = await cashier
     .post("/api/v1/products")
     .send({
@@ -628,8 +639,18 @@ test("cashiers can create and edit products and adjust inventory without adminis
   await cashier
     .patch("/api/v1/products/" + id)
     .send({ archived: true })
-    .expect(403);
-  await cashier.get("/api/v1/products/archived").expect(403);
+    .expect(200);
+  const archived = (await cashier.get("/api/v1/products/archived").expect(200))
+    .body;
+  assert.equal(
+    archived.some((p) => p.id === id),
+    true,
+  );
+  assert.ok(archived.every((p) => !("cost" in p)));
+  await cashier
+    .patch("/api/v1/products/" + id)
+    .send({ archived: false })
+    .expect(200);
   await cashier
     .put("/api/v1/categories/X/fields")
     .send({ fields: [] })
@@ -645,6 +666,7 @@ test("cashiers can create and edit products and adjust inventory without adminis
     .expect(400);
 });
 test("category field definitions validate and persist typed values without destroying removed values", async () => {
+  await grantInventory();
   const fields = [
     {
       id: "material",
@@ -759,6 +781,7 @@ async function upload(agent, purpose = "product") {
   ).body.url;
 }
 test("uploads are authenticated, decoded, purpose checked and used for products", async () => {
+  await grantInventory();
   await request(app).post("/api/v1/images").send({}).expect(401);
   await cashier
     .post("/api/v1/images")
@@ -906,6 +929,7 @@ test("additive tables preserve an existing shop across database reopen", async (
     await persistent.query("DROP TABLE category_fields");
     await persistent.query("DROP TABLE images");
     await persistent.query("DROP TABLE profiles");
+    await persistent.query("DROP TABLE user_permissions");
     await persistent.close();
     persistent = await database("", file);
     const second = await createApp(persistent, { demo: true });
@@ -918,6 +942,11 @@ test("additive tables preserve an existing shop across database reopen", async (
     assert.equal(after.products.length, before.products.length);
     assert.equal(after.sales.length, before.sales.length);
     assert.equal(after.user.id, before.user.id);
+    assert.equal(
+      after.team.find((u) => u.role === "CASHIER").canManageInventory,
+      false,
+    );
+    assert.equal(after.user.canManageInventory, true);
     await renewed
       .put("/api/v1/categories/Persisted/fields")
       .send({ fields: [{ id: "size", label: "Size", type: "text" }] })

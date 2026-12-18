@@ -154,7 +154,7 @@ export async function createHub(db, { demo = false, openShop } = {}) {
     const tenant = await resolve(code);
     const user = (
       await tenant.db.query(
-        "SELECT id,name,username,role,active FROM users WHERE id=?",
+        "SELECT u.id,u.name,u.username,u.role,u.active,COALESCE(ip.manage_inventory,0) AS manage_inventory FROM users u LEFT JOIN user_permissions ip ON ip.user_id=u.id WHERE u.id=?",
         [link.user_id],
       )
     )[0];
